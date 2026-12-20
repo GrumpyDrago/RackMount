@@ -28,6 +28,10 @@ public final class RackmountBlockEntities {
     public static final Supplier<BlockEntityType<TerminalBlockEntity>> TERMINAL = TYPES.register("terminal",
             () -> BlockEntityType.Builder.of(TerminalBlockEntity::new, RackmountBlocks.TERMINAL.get()).build(null));
 
+    public static final Supplier<BlockEntityType<dev.rackmount.content.blockentity.MachineRackBlockEntity>> MACHINE_RACK =
+            TYPES.register("machine_rack", () -> BlockEntityType.Builder.of(
+                    dev.rackmount.content.blockentity.MachineRackBlockEntity::new, RackmountBlocks.MACHINE_RACK.get()).build(null));
+
     private RackmountBlockEntities() {
     }
 }

@@ -1,0 +1,535 @@
+package dev.rackmount.world;
+
+import dev.rackmount.config.RackmountConfig;
+import dev.rackmount.content.blockentity.MachineRackBlockEntity;
+import dev.rackmount.content.blockentity.MachineStatus;
+import dev.rackmount.core.network.NodeKind;
+import dev.rackmount.core.processing.MachineGroup;
+import dev.rackmount.core.processing.MachineLink;
+import dev.rackmount.core.processing.Machines;
+import dev.rackmount.core.processing.RoundRobin;
+import dev.rackmount.data.ServerType;
+import dev.rackmount.data.ServerTypes;
+import dev.rackmount.processing.MachineHandler;
+import dev.rackmount.processing.MachineHandlers;
+import dev.rackmount.storage.ItemKey;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.ItemStack;
+
+/**
+ * The main-thread half of a network's Machine Racks (DESIGN.md §7.4, §7.5). Main thread only
+ * (CLAUDE.md rule 1).
+ *
+ * <p>The network thread keeps time and energy ({@link Machines}); this class
+ * <ul>
+ * <li>looks up each rack's recipe in its input slots and tells the network how many operations the
+ * slots allow ({@code maxOps});</li>
+ * <li>applies the operations the network finished: one at a time, on copies of every slot involved,
+ * taking the inputs and placing every output; only if the whole operation fits is it written back.
+ * Items never leave the racks' slots in between, so an operation is applied fully or not at all and
+ * nothing is ever in two places (CLAUDE.md rule 5);</li>
+ * <li>shows status and progress in the racks' screens.</li>
+ * </ul>
+ *
+ * <p>Groups: Parallel members share their input and output slots. A Chain member's outputs go to
+ * the input slots of the members its edges lead to (round-robin among those that take them); what
+ * no edge takes goes to its own output slots. A group that is not valid stops all its members.
+ */
+final class MachineWork {
+
+    /** What this class knows about one rack. */
+    private static final class Entry {
+        long version;
+        MachineHandler.Operation op;
+        MachineStatus reason = MachineStatus.IDLE;
+        boolean registered;
+        long sentIdle = -1;
+        boolean sentAutoSleep;
+    }
+
+    private final NetworkManager.Running running;
+    private final MachineLink<BlockPos> link;
+    private final Map<BlockPos, Entry> racks = new LinkedHashMap<>();
+    private final Set<BlockPos> dirty = new LinkedHashSet<>();
+    private final RoundRobin<BlockPos> roundRobin = new RoundRobin<>();
+    /** Group of each member; refreshed when groups, types or the topology change. */
+    private Map<BlockPos, MachineGroup<BlockPos, ItemKey>> memberOf = Map.of();
+    private Set<Integer> badGroups = Set.of();
+    /** The rack set must be re-read from the topology. */
+    boolean topologyChanged = true;
+    private int typesVersion = -1;
+    private int groupsVersion = -1;
+    private long lastStatus;
+
+    MachineWork(NetworkManager.Running running, MachineLink<BlockPos> link) {
+        this.running = running;
+        this.link = link;
+    }
+
+    void markDirty(BlockPos pos) {
+        dirty.add(pos.immutable());
+    }
+
+    /** The rack's block is gone: forget it now (its group membership is removed by the caller). */
+    void removed(BlockPos pos, RuntimeService service) {
+        Entry e = racks.remove(pos);
+        if (e != null && e.registered) {
+            service.post(running.host, n -> n.machines().remove(pos));
+        }
+        roundRobin.forget(pos);
+        topologyChanged = true;
+    }
+
+    int machineCount() {
+        return racks.size();
+    }
+
+    // ---- per tick ------------------------------------------------------------------------------
+
+    void tick(ServerLevel level, RuntimeService service, long now) {
+        MachineGroups groups = MachineGroups.get(level.getServer());
+        if (topologyChanged) {
+            syncRacks(level, service);
+        }
+        if (topologyChanged || typesVersion != ServerTypes.version() || groupsVersion != groups.version()) {
+            typesVersion = ServerTypes.version();
+            groupsVersion = groups.version();
+            refreshGroups(level, groups);
+            dirty.addAll(racks.keySet());
+            topologyChanged = false;
+        }
+        link.drain(c -> apply(level, c));
+        if (!dirty.isEmpty()) {
+            List<BlockPos> due = List.copyOf(dirty);
+            dirty.clear();
+            for (BlockPos pos : due) {
+                resolve(level, service, pos);
+            }
+        }
+        if (now - lastStatus >= RackmountConfig.MACHINE_STATUS_TICKS.get()) {
+            lastStatus = now;
+            showStatus(level);
+        }
+    }
+
+    /** Registers the network's Machine Racks with its thread and forgets those that are gone. */
+    private void syncRacks(ServerLevel level, RuntimeService service) {
+        Set<BlockPos> present = new HashSet<>();
+        for (BlockPos pos : running.topology.positions(NodeKind.RACK)) {
+            if (level.getBlockEntity(pos) instanceof MachineRackBlockEntity) {
+                present.add(pos);
+                racks.computeIfAbsent(pos, p -> new Entry());
+            }
+        }
+        var it = racks.entrySet().iterator();
+        while (it.hasNext()) {
+            var me = it.next();
+            if (!present.contains(me.getKey())) {
+                BlockPos pos = me.getKey();
+                if (me.getValue().registered) {
+                    service.post(running.host, n -> n.machines().remove(pos));
+                }
+                roundRobin.forget(pos);
+                it.remove();
+            }
+        }
+    }
+
+    /** Re-reads the network's groups, checks them and shows membership and overhead on the racks. */
+    private void refreshGroups(ServerLevel level, MachineGroups groups) {
+        Map<BlockPos, MachineGroup<BlockPos, ItemKey>> map = new HashMap<>();
+        Set<Integer> bad = new HashSet<>();
+        long overhead = RackmountConfig.GROUP_OVERHEAD.get();
+        int maxSize = RackmountConfig.MAX_GROUP_SIZE.get();
+        Map<BlockPos, long[]> shown = new HashMap<>();
+        for (MachineGroup<BlockPos, ItemKey> g : groups.groups(running.key)) {
+            List<BlockPos> live = g.members().stream().filter(racks::containsKey).toList();
+            if (!g.problems(p -> rack(level, p).flatMap(MachineRackBlockEntity::typeId).orElse(null), maxSize).isEmpty()) {
+                bad.add(g.id());
+            }
+            for (int i = 0; i < live.size(); i++) {
+                map.put(live.get(i), g);
+                shown.put(live.get(i), new long[] {g.id(), i == 0 ? 0 : overhead});
+            }
+        }
+        for (BlockPos pos : racks.keySet()) {
+            long[] s = shown.getOrDefault(pos, new long[] {-1, 0});
+            rack(level, pos).ifPresent(r -> r.setGroup((int) s[0], s[1]));
+        }
+        memberOf = map;
+        badGroups = bad;
+    }
+
+    private static Optional<MachineRackBlockEntity> rack(ServerLevel level, BlockPos pos) {
+        return level.getBlockEntity(pos) instanceof MachineRackBlockEntity r ? Optional.of(r) : Optional.empty();
+    }
+
+    private Optional<MachineGroup<BlockPos, ItemKey>> group(BlockPos pos) {
+        return Optional.ofNullable(memberOf.get(pos));
+    }
+
+    // ---- recipes and what a rack can do ----------------------------------------------------------
+
+    private void resolve(ServerLevel level, RuntimeService service, BlockPos pos) {
+        Entry e = racks.get(pos);
+        Optional<MachineRackBlockEntity> found = rack(level, pos);
+        if (e == null || found.isEmpty()) {
+            return;
+        }
+        MachineRackBlockEntity rack = found.get();
+        if (!e.registered || e.sentIdle != rack.draw() || e.sentAutoSleep != rack.autoSleep()) {
+            long idle = rack.draw();
+            boolean autoSleep = rack.autoSleep();
+            service.post(running.host, n -> n.machines().add(pos, idle, autoSleep));
+            e.registered = true;
+            e.sentIdle = idle;
+            e.sentAutoSleep = autoSleep;
+        }
+        MachineHandler.Operation op = null;
+        int maxOps = 0;
+        if (rack.server().isEmpty()) {
+            e.reason = MachineStatus.NO_SERVER;
+        } else if (rack.type().isEmpty()) {
+            e.reason = MachineStatus.UNKNOWN_TYPE;
+        } else if (group(pos).map(g -> badGroups.contains(g.id())).orElse(false)) {
+            e.reason = MachineStatus.BAD_GROUP;
+        } else {
+            ServerType type = rack.type().get();
+            MachineHandler handler = MachineHandlers.get(type.handler()).orElseThrow();
+            boolean anyInput = false;
+            for (List<ItemStack> inputs : arrangements(level, pos, rack)) {
+                anyInput |= inputs.stream().anyMatch(s -> !s.isEmpty());
+                op = handler.resolve(type, inputs, rack.selected(), level).orElse(null);
+                if (op != null) {
+                    break;
+                }
+            }
+            if (op == null) {
+                e.reason = anyInput ? MachineStatus.NO_RECIPE : MachineStatus.IDLE; // empty inputs: just idle
+            } else {
+                maxOps = possibleOps(level, pos, op);
+                e.reason = maxOps > 0 ? MachineStatus.IDLE : MachineStatus.OUTPUT_FULL;
+            }
+        }
+        e.op = op;
+        e.version++;
+        Machines.Work work = op == null ? null : new Machines.Work(e.version, op.token(), op.duration(), maxOps,
+                rack.draw(), activeDraw(rack));
+        service.post(running.host, n -> n.machines().setWork(pos, work));
+    }
+
+    private static long activeDraw(MachineRackBlockEntity rack) {
+        return rack.type().map(t -> Math.round(t.energyPerTick() * RackmountConfig.ENERGY_MULTIPLIER.get())).orElse(0L);
+    }
+
+    /** Input slot sets a recipe may come from: its own; in a Parallel group, then each other member's. */
+    private List<List<ItemStack>> arrangements(ServerLevel level, BlockPos pos, MachineRackBlockEntity rack) {
+        List<List<ItemStack>> out = new ArrayList<>();
+        out.add(rack.inputs());
+        group(pos).filter(g -> g.mode() == MachineGroup.Mode.PARALLEL).ifPresent(g -> {
+            for (BlockPos m : g.members()) {
+                if (!m.equals(pos) && racks.containsKey(m)) {
+                    rack(level, m).ifPresent(r -> out.add(r.inputs()));
+                }
+            }
+        });
+        return out;
+    }
+
+    /** How many operations in a row the slots allow now (at most the configured batch). */
+    private int possibleOps(ServerLevel level, BlockPos pos, MachineHandler.Operation op) {
+        int cap = RackmountConfig.MAX_OPS_PER_BATCH.get();
+        Workspace ws = new Workspace(level);
+        int ops = 0;
+        while (ops < cap && ws.applyOne(pos, op, false)) {
+            ops++;
+        }
+        return ops;
+    }
+
+    // ---- applying finished operations -------------------------------------------------------------
+
+    private void apply(ServerLevel level, Machines.Completion<BlockPos> c) {
+        Entry e = racks.get(c.rack());
+        if (e == null || e.op == null || e.op.token() != c.token()) {
+            return; // the rack's recipe changed: the finished progress is dropped, never items
+        }
+        Workspace ws = new Workspace(level);
+        int done = 0;
+        for (int i = 0; i < c.ops(); i++) {
+            if (!ws.applyOne(c.rack(), e.op, true)) {
+                break;
+            }
+            done++;
+        }
+        if (done > 0) {
+            ws.commit();
+        }
+        dirty.add(c.rack());
+        group(c.rack()).ifPresent(g -> g.members().forEach(m -> dirty.add(m)));
+    }
+
+    /**
+     * Copies of the slots of every rack an operation touches. {@link #applyOne} works on the copies
+     * only; {@link #commit} writes the changed racks back.
+     */
+    private final class Workspace {
+        private final ServerLevel level;
+        private final Map<BlockPos, List<ItemStack>> inputs = new HashMap<>();
+        private final Map<BlockPos, List<ItemStack>> outputs = new HashMap<>();
+        private final Set<BlockPos> touched = new LinkedHashSet<>();
+
+        Workspace(ServerLevel level) {
+            this.level = level;
+        }
+
+        private List<ItemStack> inputs(BlockPos pos) {
+            return inputs.computeIfAbsent(pos, p -> rack(level, p).map(MachineRackBlockEntity::inputs).orElse(null));
+        }
+
+        private List<ItemStack> outputs(BlockPos pos) {
+            return outputs.computeIfAbsent(pos, p -> rack(level, p).map(MachineRackBlockEntity::outputs).orElse(null));
+        }
+
+        /** Copies of every slot list this workspace holds, to undo a failed operation. */
+        private Map<BlockPos, List<ItemStack>[]> save() {
+            Map<BlockPos, List<ItemStack>[]> s = new HashMap<>();
+            Set<BlockPos> all = new HashSet<>(inputs.keySet());
+            all.addAll(outputs.keySet());
+            for (BlockPos p : all) {
+                @SuppressWarnings("unchecked")
+                List<ItemStack>[] pair = new List[] {copy(inputs.get(p)), copy(outputs.get(p))};
+                s.put(p, pair);
+            }
+            return s;
+        }
+
+        private void restore(Map<BlockPos, List<ItemStack>[]> s, Set<BlockPos> touchedBefore) {
+            inputs.clear();
+            outputs.clear();
+            s.forEach((p, pair) -> {
+                if (pair[0] != null) {
+                    inputs.put(p, pair[0]);
+                }
+                if (pair[1] != null) {
+                    outputs.put(p, pair[1]);
+                }
+            });
+            touched.retainAll(touchedBefore);
+        }
+
+        /** One operation at {@code pos}, all or nothing. {@code commitRouting}: advance round-robin turns. */
+        boolean applyOne(BlockPos pos, MachineHandler.Operation op, boolean commitRouting) {
+            if (inputs(pos) == null) {
+                return false;
+            }
+            Map<BlockPos, List<ItemStack>[]> before = save();
+            Set<BlockPos> touchedBefore = new HashSet<>(touched);
+            Optional<MachineGroup<BlockPos, ItemKey>> g = group(pos);
+            boolean parallel = g.map(x -> x.mode() == MachineGroup.Mode.PARALLEL).orElse(false);
+            boolean chain = g.map(x -> x.mode() == MachineGroup.Mode.CHAIN).orElse(false);
+            List<BlockPos> peers = parallel ? peers(pos, g.get()) : List.of(pos);
+            for (MachineHandler.Need need : op.needs()) {
+                if (!take(peers, need)) {
+                    restore(before, touchedBefore);
+                    return false;
+                }
+            }
+            for (ItemStack output : op.outputs()) {
+                boolean placed = (chain && route(pos, g.get(), output.copy(), commitRouting))
+                        || placeInOutputs(peers, output.copy());
+                if (!placed) {
+                    restore(before, touchedBefore);
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        /** {@code pos} first, then the other live members of its Parallel group. */
+        private List<BlockPos> peers(BlockPos pos, MachineGroup<BlockPos, ItemKey> g) {
+            List<BlockPos> out = new ArrayList<>();
+            out.add(pos);
+            for (BlockPos m : g.members()) {
+                if (!m.equals(pos) && racks.containsKey(m) && inputs(m) != null) {
+                    out.add(m);
+                }
+            }
+            return out;
+        }
+
+        private boolean take(List<BlockPos> from, MachineHandler.Need need) {
+            int left = need.count();
+            for (BlockPos p : from) {
+                List<ItemStack> slots = inputs(p);
+                for (int i = 0; i < slots.size() && left > 0; i++) {
+                    ItemStack s = slots.get(i);
+                    if (!s.isEmpty() && need.key().equals(ItemKey.of(s))) {
+                        int n = Math.min(left, s.getCount());
+                        s.shrink(n);
+                        left -= n;
+                        touched.add(p);
+                    }
+                }
+                if (left == 0) {
+                    return true;
+                }
+            }
+            return left == 0;
+        }
+
+        private boolean placeInOutputs(List<BlockPos> into, ItemStack stack) {
+            for (BlockPos p : into) {
+                List<ItemStack> slots = outputs(p);
+                if (slots != null && insert(slots, stack, -1)) {
+                    touched.add(p);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /** Sends {@code stack} along an edge of the Chain if a target takes all of it. */
+        private boolean route(BlockPos pos, MachineGroup<BlockPos, ItemKey> g, ItemStack stack, boolean commitRouting) {
+            ItemKey key = ItemKey.of(stack);
+            List<BlockPos> targets = new ArrayList<>();
+            Map<BlockPos, Integer> slotOf = new HashMap<>();
+            for (MachineGroup.Edge<BlockPos, ItemKey> e : g.edgesFrom(pos)) {
+                if (!e.accepts(key) || !racks.containsKey(e.to()) || inputs(e.to()) == null) {
+                    continue;
+                }
+                Optional<MachineRackBlockEntity> target = rack(level, e.to());
+                Optional<Integer> slot = target.flatMap(t -> t.type().flatMap(type -> MachineHandlers.get(type.handler())
+                        .flatMap(h -> h.slotFor(type, stack, t.selected(), level))));
+                if (slot.isPresent()) {
+                    targets.add(e.to());
+                    slotOf.put(e.to(), slot.get());
+                }
+            }
+            if (targets.isEmpty()) {
+                return false;
+            }
+            RoundRobin<BlockPos> rr = commitRouting ? roundRobin : copyOfTurns();
+            Optional<BlockPos> picked = rr.pick(pos, targets, t -> fits(inputs(t), stack, slotOf.get(t)));
+            if (picked.isEmpty()) {
+                return false;
+            }
+            insert(inputs(picked.get()), stack, slotOf.get(picked.get()));
+            touched.add(picked.get());
+            return true;
+        }
+
+        void commit() {
+            for (BlockPos p : touched) {
+                rack(level, p).ifPresent(r -> r.replaceInputsAndOutputs(
+                        inputs.containsKey(p) ? inputs.get(p) : r.inputs(),
+                        outputs.containsKey(p) ? outputs.get(p) : r.outputs()));
+            }
+        }
+    }
+
+    /** Simulations must not move the real turns: they use a fresh rotation. */
+    private RoundRobin<BlockPos> copyOfTurns() {
+        return new RoundRobin<>();
+    }
+
+    private static List<ItemStack> copy(List<ItemStack> slots) {
+        if (slots == null) {
+            return null;
+        }
+        List<ItemStack> out = new ArrayList<>(slots.size());
+        for (ItemStack s : slots) {
+            out.add(s.copy());
+        }
+        return out;
+    }
+
+    /** Whether all of {@code stack} fits ({@code slot} -1: any slot). */
+    static boolean fits(List<ItemStack> slots, ItemStack stack, int slot) {
+        return insert(copy(slots), stack, slot);
+    }
+
+    /**
+     * Puts all of {@code stack} into {@code slots} (merging first, then empty slots), or changes
+     * nothing and returns false. {@code slot} -1: any slot, else only that one.
+     */
+    static boolean insert(List<ItemStack> slots, ItemStack stack, int slot) {
+        int left = stack.getCount();
+        int max = stack.getMaxStackSize();
+        List<ItemStack> trial = copy(slots);
+        int from = slot < 0 ? 0 : slot;
+        int to = slot < 0 ? trial.size() : Math.min(trial.size(), slot + 1);
+        for (int pass = 0; pass < 2 && left > 0; pass++) {
+            for (int i = from; i < to && left > 0; i++) {
+                ItemStack s = trial.get(i);
+                if (pass == 0 && !s.isEmpty() && ItemStack.isSameItemSameComponents(s, stack)) {
+                    int n = Math.min(left, max - s.getCount());
+                    if (n > 0) {
+                        s.grow(n);
+                        left -= n;
+                    }
+                } else if (pass == 1 && s.isEmpty()) {
+                    int n = Math.min(left, max);
+                    trial.set(i, stack.copyWithCount(n));
+                    left -= n;
+                }
+            }
+        }
+        if (left > 0) {
+            return false;
+        }
+        for (int i = 0; i < slots.size(); i++) {
+            slots.set(i, trial.get(i));
+        }
+        return true;
+    }
+
+    // ---- what the racks show ----------------------------------------------------------------------
+
+    private void showStatus(ServerLevel level) {
+        Map<BlockPos, Machines.View> views = link.views();
+        racks.forEach((pos, e) -> rack(level, pos).ifPresent(r -> {
+            Machines.View v = views.get(pos);
+            MachineStatus status;
+            int progress = 0;
+            if (v == null) {
+                status = e.reason == MachineStatus.IDLE ? MachineStatus.IDLE : e.reason;
+            } else {
+                progress = (int) Math.round(v.progress() * 1000);
+                status = switch (v.status()) {
+                    case RUNNING -> MachineStatus.RUNNING;
+                    case SLEEPING -> MachineStatus.SLEEPING;
+                    case WAKING -> MachineStatus.WAKING;
+                    case NO_POWER -> MachineStatus.NO_POWER;
+                    case IDLE -> e.reason;
+                };
+            }
+            r.show(status, progress);
+        }));
+    }
+
+    /** The network stopped or the racks left it. */
+    static void showOffline(ServerLevel level, Iterable<BlockPos> positions) {
+        for (BlockPos pos : positions) {
+            if (level.getBlockEntity(pos) instanceof MachineRackBlockEntity r) {
+                r.show(MachineStatus.OFFLINE, 0);
+            }
+        }
+    }
+
+    /** Types of the members, for checking a group (null: no or unknown server). */
+    static ResourceLocation typeAt(ServerLevel level, BlockPos pos) {
+        return rack(level, pos).flatMap(MachineRackBlockEntity::typeId).orElse(null);
+    }
+}

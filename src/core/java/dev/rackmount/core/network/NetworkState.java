@@ -1,6 +1,8 @@
 package dev.rackmount.core.network;
 
 import dev.rackmount.core.power.NetworkPower;
+import dev.rackmount.core.processing.MachineLink;
+import dev.rackmount.core.processing.Machines;
 import dev.rackmount.core.storage.NetworkStorage;
 import dev.rackmount.core.storage.StorageUnit;
 import java.util.HashMap;
@@ -31,6 +33,12 @@ public class NetworkState<I, F, P> {
     private final Map<UUID, P> unitRacks = new HashMap<>();
     private long enabledForVersion = -1;
     private boolean racksChanged;
+    private final Machines<P> machines = new Machines<>();
+    private final MachineLink<P> machineLink;
+    private int machineViewTicks;
+    private boolean hadMachines;
+    /** Ticks between machine view updates for the main thread. */
+    private int machineViewInterval = 5;
 
     /** A network without power settings: always online (tests). */
     public NetworkState(long id, Topology<P> topology) {
@@ -38,9 +46,14 @@ public class NetworkState<I, F, P> {
     }
 
     public NetworkState(long id, Topology<P> topology, NetworkPower<P> power) {
+        this(id, topology, power, new MachineLink<>());
+    }
+
+    public NetworkState(long id, Topology<P> topology, NetworkPower<P> power, MachineLink<P> machineLink) {
         this.id = id;
         this.topology = topology;
         this.power = power;
+        this.machineLink = machineLink;
     }
 
     public long id() {
@@ -83,6 +96,16 @@ public class NetworkState<I, F, P> {
 
     public NetworkPower<P> power() {
         return power;
+    }
+
+    /** The network's Machine Racks (DESIGN.md §7.4). */
+    public Machines<P> machines() {
+        return machines;
+    }
+
+    /** Ticks between machine views published to the main thread (at least 1). */
+    public void setMachineViewInterval(int ticks) {
+        this.machineViewInterval = Math.max(1, ticks);
     }
 
     // ---- storage units in racks ----------------------------------------------------------------
@@ -155,10 +178,26 @@ public class NetworkState<I, F, P> {
 
     // ---- ticking and saving --------------------------------------------------------------------
 
-    /** One network tick. */
+    /**
+     * One network tick: machines say what they want to draw, the power pool decides what runs,
+     * storage of unpowered racks is disabled, and powered machines move on (their finished ops go to
+     * the main thread through the machine link).
+     */
     public void tick(long tick) {
+        boolean hasMachines = machines.size() > 0;
+        if (hasMachines || hadMachines) {
+            power.setDraws(machines.draws());
+            hadMachines = hasMachines;
+        }
         power.tick(tick);
         refreshEnabled();
+        if (hasMachines) {
+            machines.advance(power::isPowered, machineLink::complete);
+        }
+        if (++machineViewTicks >= machineViewInterval) {
+            machineViewTicks = 0;
+            machineLink.publish(machines.views());
+        }
     }
 
     /**

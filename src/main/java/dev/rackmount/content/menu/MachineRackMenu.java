@@ -1,0 +1,209 @@
+package dev.rackmount.content.menu;
+
+import dev.rackmount.content.RackmountBlocks;
+import dev.rackmount.content.RackmountMenus;
+import dev.rackmount.content.blockentity.MachineRackBlockEntity;
+import dev.rackmount.content.blockentity.MachineStatus;
+import dev.rackmount.content.item.MachineServerItem;
+import dev.rackmount.data.ServerType;
+import dev.rackmount.processing.MachineHandlers;
+import java.util.List;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.Container;
+import net.minecraft.world.SimpleContainer;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.ContainerData;
+import net.minecraft.world.inventory.ContainerLevelAccess;
+import net.minecraft.world.inventory.SimpleContainerData;
+import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+
+/**
+ * The Machine Rack screen (DESIGN.md §3.1, §7): server slot, input and output slots, status and
+ * progress, Auto Sleep / Always Ready, and the chosen output for servers that need one
+ * (stonecutter). Button ids: 0 = toggle sleep mode, 1 = previous output, 2 = next output.
+ */
+public final class MachineRackMenu extends AbstractContainerMenu {
+
+    public static final int BUTTON_SLEEP = 0;
+    public static final int BUTTON_PREVIOUS = 1;
+    public static final int BUTTON_NEXT = 2;
+
+    private static final int SLOTS = MachineRackBlockEntity.SLOTS;
+    private static final int DATA_STATUS = 0;
+    private static final int DATA_PROGRESS = 1;
+    private static final int DATA_SELECTED = 2;
+    private static final int DATA_AUTO_SLEEP = 3;
+    private static final int DATA_GROUP = 4;
+    private static final int DATA_COUNT = 5;
+    /** "No item" in the 16-bit selected-output data slot. */
+    private static final int NONE = 0xFFFF;
+
+    private final ContainerData data;
+    private final ContainerLevelAccess access;
+    /** Server side only. */
+    private final MachineRackBlockEntity rack;
+
+    /** Server side. */
+    public MachineRackMenu(int containerId, Inventory inventory, MachineRackBlockEntity rack) {
+        this(containerId, inventory, rack.slots(), new ContainerData() {
+            @Override
+            public int get(int index) {
+                return switch (index) {
+                    case DATA_STATUS -> rack.status().ordinal();
+                    case DATA_PROGRESS -> rack.progress();
+                    case DATA_SELECTED -> rack.selected() == null ? NONE : BuiltInRegistries.ITEM.getId(rack.selected()) & NONE;
+                    case DATA_AUTO_SLEEP -> rack.autoSleep() ? 1 : 0;
+                    case DATA_GROUP -> rack.groupId();
+                    default -> 0;
+                };
+            }
+
+            @Override
+            public void set(int index, int value) {
+            }
+
+            @Override
+            public int getCount() {
+                return DATA_COUNT;
+            }
+        }, ContainerLevelAccess.create(rack.getLevel(), rack.getBlockPos()), rack);
+    }
+
+    /** Client side, from the open-screen packet. */
+    public static MachineRackMenu client(int containerId, Inventory inventory, RegistryFriendlyByteBuf buf) {
+        buf.readBlockPos();
+        return new MachineRackMenu(containerId, inventory, new SimpleContainer(SLOTS), new SimpleContainerData(DATA_COUNT),
+                ContainerLevelAccess.NULL, null);
+    }
+
+    private MachineRackMenu(int containerId, Inventory inventory, Container slots, ContainerData data,
+                            ContainerLevelAccess access, MachineRackBlockEntity rack) {
+        super(RackmountMenus.MACHINE_RACK.get(), containerId);
+        checkContainerSize(slots, SLOTS);
+        this.data = data;
+        this.access = access;
+        this.rack = rack;
+        addSlot(new Slot(slots, MachineRackBlockEntity.SERVER, 17, 35) {
+            @Override
+            public boolean mayPlace(ItemStack stack) {
+                return stack.getItem() instanceof MachineServerItem;
+            }
+
+            @Override
+            public int getMaxStackSize() {
+                return 1;
+            }
+        });
+        for (int i = 0; i < MachineRackBlockEntity.INPUTS; i++) {
+            addSlot(new Slot(slots, MachineRackBlockEntity.FIRST_INPUT + i, 44, 17 + i * 18));
+        }
+        for (int i = 0; i < MachineRackBlockEntity.OUTPUTS; i++) {
+            addSlot(new Slot(slots, MachineRackBlockEntity.FIRST_OUTPUT + i, 98 + (i % 2) * 18, 26 + (i / 2) * 18) {
+                @Override
+                public boolean mayPlace(ItemStack stack) {
+                    return false;
+                }
+            });
+        }
+        MenuLayout.addPlayerInventory(this::addSlot, inventory, 8, 84);
+        addDataSlots(data);
+    }
+
+    public MachineStatus status() {
+        return MachineStatus.byId(data.get(DATA_STATUS));
+    }
+
+    /** 0..1. */
+    public float progress() {
+        return Math.clamp(data.get(DATA_PROGRESS) / 1000f, 0f, 1f);
+    }
+
+    /** The chosen output (stonecutter), or null. */
+    public Item selected() {
+        int id = data.get(DATA_SELECTED) & NONE; // data slots travel as 16 bits
+        return id == NONE ? null : BuiltInRegistries.ITEM.byId(id);
+    }
+
+    public boolean autoSleep() {
+        return data.get(DATA_AUTO_SLEEP) != 0;
+    }
+
+    /** The group id, or -1. */
+    public int groupId() {
+        return (short) data.get(DATA_GROUP);
+    }
+
+    @Override
+    public boolean clickMenuButton(Player player, int id) {
+        if (rack == null) {
+            return id >= BUTTON_SLEEP && id <= BUTTON_NEXT;
+        }
+        switch (id) {
+            case BUTTON_SLEEP -> rack.setAutoSleep(!rack.autoSleep());
+            case BUTTON_PREVIOUS, BUTTON_NEXT -> cycleOutput(id == BUTTON_NEXT ? 1 : -1);
+            default -> {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Server side: moves the chosen output through what the current inputs can make. */
+    private void cycleOutput(int step) {
+        if (!(rack.getLevel() instanceof ServerLevel level) || rack.type().isEmpty()) {
+            return;
+        }
+        ServerType type = rack.type().get();
+        List<ItemStack> choices = MachineHandlers.get(type.handler())
+                .map(h -> h.choices(type, rack.inputs(), level)).orElse(List.of());
+        if (choices.isEmpty()) {
+            return;
+        }
+        int at = -1;
+        for (int i = 0; i < choices.size(); i++) {
+            if (rack.selected() != null && choices.get(i).is(rack.selected())) {
+                at = i;
+            }
+        }
+        int next = at < 0 ? (step > 0 ? 0 : choices.size() - 1) : Math.floorMod(at + step, choices.size());
+        rack.setSelected(choices.get(next).getItem());
+    }
+
+    @Override
+    public ItemStack quickMoveStack(Player player, int index) {
+        Slot slot = slots.get(index);
+        if (!slot.hasItem()) {
+            return ItemStack.EMPTY;
+        }
+        ItemStack stack = slot.getItem();
+        ItemStack original = stack.copy();
+        boolean moved;
+        if (index < SLOTS) {
+            moved = moveItemStackTo(stack, SLOTS, slots.size(), true);
+        } else if (stack.getItem() instanceof MachineServerItem) {
+            moved = moveItemStackTo(stack, 0, 1, false);
+        } else {
+            moved = moveItemStackTo(stack, 1, 1 + MachineRackBlockEntity.INPUTS, false);
+        }
+        if (!moved) {
+            return ItemStack.EMPTY;
+        }
+        if (stack.isEmpty()) {
+            slot.setByPlayer(ItemStack.EMPTY);
+        } else {
+            slot.setChanged();
+        }
+        return original;
+    }
+
+    @Override
+    public boolean stillValid(Player player) {
+        return stillValid(access, player, RackmountBlocks.MACHINE_RACK.get());
+    }
+}

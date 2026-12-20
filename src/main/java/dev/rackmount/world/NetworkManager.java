@@ -17,6 +17,8 @@ import dev.rackmount.core.power.NetworkPower;
 import dev.rackmount.core.power.PowerAllocator;
 import dev.rackmount.core.power.PowerLink;
 import dev.rackmount.core.power.PowerSnapshot;
+import dev.rackmount.core.processing.MachineLink;
+import dev.rackmount.core.processing.Machines;
 import dev.rackmount.core.runtime.NetworkHost;
 
 import java.util.ArrayDeque;
@@ -81,13 +83,19 @@ public final class NetworkManager {
         final StorageMounts storage = new StorageMounts(this);
         /** Its open Terminals (DESIGN.md §14.4). */
         final TerminalHub terminals = new TerminalHub(this);
+        /** Finished machine operations and rack views from the network thread (lock-free). */
+        final MachineLink<BlockPos> machineLink;
+        /** Its Machine Racks: recipes, applying operations, groups (DESIGN.md §7). */
+        final MachineWork machines;
 
         Running(BlockPos controller, NetworkKey key, NetworkHost<RackNetwork> host,
-                PowerLink<BlockPos> link) {
+                PowerLink<BlockPos> link, MachineLink<BlockPos> machineLink) {
             this.controller = controller;
             this.key = key;
             this.host = host;
             this.link = link;
+            this.machineLink = machineLink;
+            this.machines = new MachineWork(this, machineLink);
         }
     }
 
@@ -183,6 +191,7 @@ public final class NetworkManager {
             service.tick(r.host, now);
             r.storage.tick(level, service);
             r.terminals.tick(service, now);
+            r.machines.tick(level, service, now);
             showPower(r);
         }
     }
@@ -249,16 +258,20 @@ public final class NetworkManager {
             if (r == null) {
                 PowerSetup setup = powerSetup(t);
                 PowerLink<BlockPos> link = new PowerLink<>();
+                MachineLink<BlockPos> machineLink = new MachineLink<>();
                 NetworkKey key = new NetworkKey(level.dimension(), controller);
-                r = new Running(controller, key, service.startNetwork(t, level.getGameTime(), key, setup.config(), link), link);
+                r = new Running(controller, key, service.startNetwork(t, level.getGameTime(), key, setup.config(), link,
+                        machineLink), link, machineLink);
                 r.topology = t;
                 r.ports = setup.ports();
                 running.put(controller, r);
+                configureMachines(service, r);
             } else {
                 service.updateTopology(r.host, t);
                 r.topology = t;
                 r.powerDirty = true;
                 r.storage.dirty = true;
+                r.machines.topologyChanged = true;
             }
             r.statusDirty = true;
         }
@@ -271,6 +284,7 @@ public final class NetworkManager {
     private void stop(RuntimeService service, Running r) {
         r.terminals.closeAll();
         StorageMounts.showOffline(level, r.topology);
+        MachineWork.showOffline(level, r.topology.positions(NodeKind.RACK));
         service.stopNetwork(r.host);
     }
 
@@ -311,8 +325,57 @@ public final class NetworkManager {
         PowerSetup setup = powerSetup(r.topology);
         r.ports = setup.ports();
         service.configurePower(r.host, setup.config());
+        configureMachines(service, r);
         r.powerDirty = false;
         r.statusDirty = true;
+    }
+
+    private static void configureMachines(RuntimeService service, Running r) {
+        service.configureMachines(r.host, new Machines.Settings(RackmountConfig.SLEEP_AFTER_TICKS.get(),
+                RackmountConfig.SLEEP_IDLE_FRACTION.get(), RackmountConfig.WAKE_TICKS.get(),
+                RackmountConfig.SPEED_MULTIPLIER.get()), RackmountConfig.MACHINE_STATUS_TICKS.get());
+        r.machines.topologyChanged = true; // idle draws may have changed: tell the network again
+    }
+
+    /** A Machine Rack's slots or settings changed: look at its recipe again next tick. */
+    public void markMachineDirty(BlockPos pos) {
+        requireMainThread(level);
+        Running r = runningAt(pos);
+        if (r != null) {
+            r.machines.markDirty(pos);
+        }
+    }
+
+    /** A Machine Rack was broken: it leaves its group and its network forgets it now. */
+    public void machineRemoved(BlockPos pos) {
+        requireMainThread(level);
+        NetworkIndex.Network<BlockPos> n = index.networkAt(pos);
+        if (n != null && !n.topology().controllers().isEmpty()) {
+            NetworkKey key = new NetworkKey(level.dimension(), n.topology().controllers().get(0));
+            MachineGroups.get(level.getServer()).removeMember(key, pos.immutable());
+        }
+        Running r = runningAt(pos);
+        RuntimeService service = RuntimeService.current(level.getServer());
+        if (r != null && service != null) {
+            r.machines.removed(pos.immutable(), service);
+        }
+    }
+
+    /** The key (Controller) of the network at {@code pos}, if it has exactly one Controller. */
+    public Optional<NetworkKey> keyAt(BlockPos pos) {
+        requireMainThread(level);
+        NetworkIndex.Network<BlockPos> n = index.networkAt(pos);
+        if (n == null || n.topology().controllers().size() != 1) {
+            return Optional.empty();
+        }
+        return Optional.of(new NetworkKey(level.dimension(), n.topology().controllers().get(0)));
+    }
+
+    /** Machine Racks known to the network at {@code controller} (tests, diagnostics). */
+    public Optional<Integer> machineCount(BlockPos controller) {
+        requireMainThread(level);
+        Running r = running.get(controller);
+        return r == null ? Optional.empty() : Optional.of(r.machines.machineCount());
     }
 
     /** A rack's settings or a UPS Rack's modules changed: recompute its network's power next tick. */
@@ -368,6 +431,7 @@ public final class NetworkManager {
         if (service != null && !running.containsKey(pos)) {
             service.registry().removeNetwork(new NetworkKey(level.dimension(), pos.immutable()));
         }
+        MachineGroups.get(level.getServer()).removeNetwork(new NetworkKey(level.dimension(), pos.immutable()));
         // A running network drops its record when it stops and finds the Controller gone.
     }
 
@@ -419,6 +483,7 @@ public final class NetworkManager {
             setRackStatus(pos, RackStatus.OFFLINE);
         }
         StorageMounts.showOffline(level, t);
+        MachineWork.showOffline(level, t.positions(NodeKind.RACK));
     }
 
     /** Running networks: Controller and racks follow the published power state. */

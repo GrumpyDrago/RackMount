@@ -33,6 +33,22 @@ public final class NetworkEvents {
         gameBus.addListener(NetworkEvents::onLevelUnload);
         gameBus.addListener(NetworkEvents::onServerStopping);
         gameBus.addListener(NetworkEvents::onServerStopped);
+        gameBus.addListener((net.neoforged.neoforge.event.AddReloadListenerEvent e) ->
+                e.addListener(new dev.rackmount.data.ServerTypes.Loader()));
+        gameBus.addListener(NetworkEvents::onDatapackSync);
+        gameBus.addListener((net.neoforged.neoforge.event.server.ServerStartedEvent e) ->
+                dev.rackmount.data.ServerTypes.refresh()); // the config is loaded now: apply its allow/deny lists
+    }
+
+    /** A player joined or datapacks reloaded: send the server types (only to clients that know the channel). */
+    private static void onDatapackSync(net.neoforged.neoforge.event.OnDatapackSyncEvent event) {
+        dev.rackmount.packet.ServerTypesPayload payload =
+                new dev.rackmount.packet.ServerTypesPayload(dev.rackmount.data.ServerTypes.all());
+        event.getRelevantPlayers().forEach(player -> {
+            if (player.connection.hasChannel(dev.rackmount.packet.ServerTypesPayload.TYPE)) {
+                net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(player, payload);
+            }
+        });
     }
 
     private static void onChunkLoad(ChunkEvent.Load event) {

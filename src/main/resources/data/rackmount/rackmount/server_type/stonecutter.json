@@ -1,0 +1,11 @@
+{
+  "machine_item": "minecraft:stonecutter",
+  "recipe_types": [
+    "minecraft:stonecutting"
+  ],
+  "handler": "rackmount:stonecutting",
+  "ticks_per_operation": 20,
+  "energy_per_tick": 10,
+  "idle_energy_per_tick": 4,
+  "tier": 1
+}

@@ -47,6 +47,9 @@ public final class RackmountBlocks {
     public static final DeferredBlock<TerminalBlock> TERMINAL = BLOCKS.registerBlock("terminal",
             TerminalBlock::new, machine());
 
+    public static final DeferredBlock<dev.rackmount.content.block.MachineRackBlock> MACHINE_RACK =
+            BLOCKS.registerBlock("machine_rack", dev.rackmount.content.block.MachineRackBlock::new, machine());
+
     /** "cable" (uncolored) and "&lt;dye&gt;_cable" for the 16 colors. */
     public static final Map<NodeColor, DeferredBlock<CableBlock>> CABLES = new EnumMap<>(NodeColor.class);
 

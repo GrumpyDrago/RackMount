@@ -1,0 +1,11 @@
+{
+  "machine_item": "minecraft:blast_furnace",
+  "recipe_types": [
+    "minecraft:blasting"
+  ],
+  "handler": "rackmount:cooking",
+  "ticks_per_operation": "recipe",
+  "energy_per_tick": 30,
+  "idle_energy_per_tick": 8,
+  "tier": 1
+}

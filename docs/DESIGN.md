@@ -64,12 +64,12 @@ A digital storage, processing and autocrafting mod built around **server racks**
 
 | Block | Ports | Holds | Function |
 |---|---|---|---|
-| Controller | — (provides base ports) | — | Defines network; sole power input; error state if a second controller connects. |
+| Controller | — (provides base ports) | — | Defines network; sole power input; error state if a second controller connects. Right-click opens the Controller screen: a network summary and the Machine Rack groups (§7.5). |
 | Network Cable | — | — | Carries data + power. Never ticks. Colored variants (16) only connect to same color or uncolored. |
 | Switch Rack | 0 | — | +N ports. Max count per network (hard cap). Always critical: part of the network's infrastructure (§6.4). |
 | UPS Rack | 0 | Battery modules (`upsModuleSlots`, default 4) | Adds capacity to the energy pool (§6.2). Draws nothing. |
 | Load Bank Rack (creative) | 1 | — | Creative-only test load (no recipe): draws `loadBankRackDraw` with the normal rack settings, so players and pack makers can try power setups. |
-| Machine Rack | 1 | 1 Machine Server | Runs one machine type virtually. |
+| Machine Rack | 1 | 1 Machine Server, 3 input + 4 output slots | Runs one machine type virtually on its own input slots (§7.4). Screen: server slot, inputs, outputs (take-only), progress and status, output choice for recipes with a choice (stonecutter), Auto Sleep / Always Ready, group. Players fill and empty the slots for now; the Interface Rack and autocrafting use them later. Breaking it drops the server and all slot contents. |
 | Storage Rack | 1 | 8 Storage Server slots | Item / fluid / chemical storage. Right-click opens its screen: the 8 slots (state shown per slot: empty, offline, mounted, waiting, ID conflict) and its storage priority (§8.4). The slots are not exposed to hoppers or pipes. Breaking it drops the servers; their contents stay in the registry (§8.2). |
 | Pattern Rack | 1 | up to 9 Patterns | Makes patterns available for autocrafting. |
 | Compute Rack | 2 | Memory + Co-processor modules | Runs crafting jobs. |
@@ -82,7 +82,7 @@ A digital storage, processing and autocrafting mod built around **server racks**
 
 | Item | Notes |
 |---|---|
-| Machine Server | **One item** with a `server_type` data component (§7). Not one item per machine. |
+| Machine Server | **One item** with a `server_type` data component (§7). Not one item per machine. Named after its machine ("Furnace Server"); tooltip shows tier and energy. Phase 6: one per loaded type in the creative tab; crafting recipes come with progression (§13). Stacks to 1. |
 | Item Storage Server T1–T4 | Contents stored in world save data, referenced by ID (§8.2). The ID is assigned when the server first goes into a Storage Rack. Tooltip: tier, capacity, type limit and a short ID; never the contents. Stacks to 1. |
 | Fluid Storage Server T1–T4 | Same, in mB. The ID records its kind: a fluid ID never mounts as items and vice versa. |
 | Chemical Storage Server T1–T4 | Usable only when Mekanism is installed (§12). |
@@ -90,7 +90,7 @@ A digital storage, processing and autocrafting mod built around **server racks**
 | Memory Module T1–T3 | Compute Rack: max items in flight per job. |
 | Co-processor T1–T3 | Compute Rack: number of parallel jobs. |
 | Battery Module T1–T3 | UPS Rack capacity. Holds no energy itself (§6.2). |
-| Network Tool | Configures racks until rack screens exist: right-click = next priority (0–9, wrapping), sneak-right-click = toggle Critical; on a Controller, reports power. |
+| Network Tool | Two modes, switched by sneak-right-clicking the air. **Settings:** right-click = next priority (0–9, wrapping), sneak-right-click = toggle Critical; on a Controller, reports power. **Link:** right-click a Machine Rack to pick it, then another to link them (§7.5); the linked rack becomes the next pick, so chains are clicked in order. Sneak-right-click a rack takes it out of its group. |
 | Blank / Bound Access Card | Bound to one player UUID with permission flags (§10). |
 | Wireless Terminal | Range-limited; requires an Access Point upgrade or a later wireless block [decide in Phase 8]. |
 
@@ -178,6 +178,9 @@ Location: `data/<namespace>/rackmount/server_type/<name>.json`
 - The crafting recipe for each Machine Server lives in normal recipe JSON with a NeoForge `neoforge:mod_loaded` condition, so it doesn't exist without the mod.
 - Server types load on datapack reload into an **immutable index**, built on the main thread, then handed to network threads.
 - Missing mod → type skipped silently (debug log only). Existing servers of a now-missing type show "Unknown type" and do nothing, but are **not deleted**.
+- A type is also skipped (with a warning) if its handler, machine item or a recipe type is unknown, if `"recipe"` timing is used with a handler whose recipes have no duration, or if the config allow/deny lists exclude it.
+- Built-in types (namespace `rackmount`): `furnace`, `blast_furnace`, `smoker` (recipe time), `stonecutter` (20 ticks), `smithing_table` (40 ticks, tier 2). A datapack overrides or removes them like any data file.
+- The loaded types are sent to clients on login and on reload (names, tooltips, creative tab). A reload makes every rack look up its recipe again; progress survives if the recipe is unchanged.
 
 ### 7.3 Handlers (code)
 Handlers adapt a recipe class into a uniform `VirtualRecipe` (inputs, outputs, chances, duration). Built-in:
@@ -187,25 +190,28 @@ Handlers adapt a recipe class into a uniform `VirtualRecipe` (inputs, outputs, c
 | `rackmount:cooking` | smelting, blasting, smoking, campfire (uses recipe duration) |
 | `rackmount:stonecutting` | stonecutter |
 | `rackmount:smithing` | smithing transform |
-| `rackmount:crafting` | shaped/shapeless (the **Assembler** server; used by autocrafting) |
+| `rackmount:crafting` | shaped/shapeless (the **Assembler** server; used by autocrafting). Phase 9. |
 | `rackmount:mekanism/item_to_item` | crushing, enriching, smelting-likes |
 | `rackmount:mekanism/item_chemical_to_item` | injecting, purifying, metallurgic infusing **[VERIFY recipe classes]** |
 | further Mekanism handlers | added per recipe class as needed |
 
+Handlers look up recipes on the main thread only (the recipe manager is world state, rule 1). Smithing slots: 1 = template, 2 = base, 3 = addition. Stonecutting needs the output chosen in the rack screen. Cooking gives no experience.
+
 Handlers that depend on another mod live in `compat.<modid>` and are only class-loaded when `ModList.get().isLoaded(modid)` is true.
 
 ### 7.4 Processing model
-- Each Machine Rack has a `progress` accumulator. Each network tick: `progress += speedMultiplier`; while `progress >= ticksPerOp` and inputs are available and energy is paid → complete one operation.
-- **Batching:** completions within a tick are applied as one storage transaction.
-- Inputs are **reserved** before an operation starts and **consumed** only when it completes (§8.3).
+- **Own slots:** a Machine Rack works on its own input slots and puts results in its own output slots. It does not use network storage until autocrafting (§9), which fills and empties the slots through the same path.
+- **Split of work:** the main thread looks up the recipe in the input slots and tells the network thread the operation's duration, its draw and how many operations the slots allow (`maxOps`, simulated on copies: inputs present and outputs fit). The network thread keeps `progress` per rack: each tick it is powered, `progress += speedMultiplier`; while `progress >= ticksPerOp` and fewer than `maxOps` operations are pending → one operation finished. Running racks draw `energy_per_tick`, others their idle draw.
+- **Applying:** finished operations go back to the main thread (lock-free queue), which applies each one on copies of every slot involved: take all inputs, place all outputs, write back only if the whole operation fits. Items never leave the slots in between, so an operation happens fully or not at all (rule 5). A finished operation whose recipe has changed meanwhile is dropped: only progress is lost, never items.
+- Progress is not saved; an unloaded or restarted network starts its current operations again.
 - Random byproducts use a seeded RNG per rack for reproducibility in tests.
 - **Falling behind:** the main thread sends one tick command per server tick. If a network thread is behind, it processes missed ticks up to `maxCatchUpTicks` (config, default 20) in one pass and drops the rest (logged at debug, counted in the profiler). This keeps throughput roughly correct without a backlog spiral.
 
 ### 7.5 Groups
-Configured in the Controller (or any Terminal with Configure permission): name, color, mode, members.
+Configured in the Controller screen (later also any Terminal with Configure permission): name, color, mode, members, edges and edge filters; or with the Network Tool's Link mode. Linking two ungrouped racks makes a Parallel group if they have the same type, otherwise a Chain with that edge; linking from a Parallel member adds the target to the group; from a Chain member adds an edge. Groups are saved per network (keyed by its Controller) and removed with the Controller; a broken rack leaves its group. An invalid group (e.g. a member's server changed to another type in a Parallel group) stops all its members with "Group invalid" until fixed.
 
-- **Parallel:** members must share a server type. A job is split across members.
-- **Chain:** a directed acyclic graph of members; each member's outputs feed one or more downstream members (e.g. Injector → Purifier → Crusher → Enricher, or one Crusher feeding two Enrichers). Branching is allowed: an edge can be filtered by item key, and unfiltered outputs that several members accept are split round-robin. Cycles are rejected when the group is saved. Intermediate items stay inside the group buffer, never touching storage; outputs that no downstream member accepts (including those of members with no outgoing edge) go to storage.
+- **Parallel:** members must share a server type. They share their input and output slots: every member works on the items in any member's inputs, and results go to the first member output with room.
+- **Chain:** a directed acyclic graph of members; each member's outputs feed one or more downstream members (e.g. Injector → Purifier → Crusher → Enricher, or one Crusher feeding two Enrichers). Branching is allowed: an edge can be filtered by item key, and unfiltered outputs that several members accept are split round-robin. Cycles are rejected when the group is saved. With own slots (§7.4), a member's outputs go into the input slots of the members its edges lead to; outputs that no downstream member accepts (including those of members with no outgoing edge) go to the member's own output slots. Nothing touches storage.
 - **Individual:** not in a group (default).
 - Max group size: config (default 16). Overhead per extra member (§11).
 
@@ -306,6 +312,9 @@ Storage Racks have a **storage priority** (−99..99, default 0, set in the rack
 | Group overhead | +2 FE/t per member beyond the first |
 | Max group size | 16 |
 | Sleep after / idle fraction / wake | 600 ticks / 10% / 40 ticks |
+| Machine Rack ports | 1 |
+| Max operations per batch (`maxOps`) | 64 |
+| Machine status refresh | every 5 ticks |
 | Item Storage T1–T4 capacity | 16,000 / 64,000 / 256,000 / 1,000,000 items, 63 types |
 | Item Storage T1–T4 idle | 2 / 4 / 8 / 16 FE/t |
 | Fluid Storage T1–T4 | 64 / 256 / 1,024 / 4,096 buckets, 63 types |
@@ -514,6 +523,9 @@ Read docs/DESIGN.md before making changes. It is the source of truth.
 | 2026-12-20 | Storage check-out is strict, also against the same network (fixes a Phase 3 case where a failed re-mount could check in stale contents). Conflicting and waiting mounts retry every tick. Registry entries record their kind (item/fluid); save format 2, older entries load as items. |
 | 2026-12-20 | Servers in an unpowered Storage Rack stay mounted but disabled (no access, reservations released); a network that is not online disables all its storage. |
 | 2026-12-20 | Terminal requests run as network-thread queries (not commands) so a stopped network gives items back; server stop awaits pending requests. Terminal deltas come from change tracking in `NetworkStorage` while Terminals are open. |
+| 2026-12-20 | Phase 6: Machine Racks work on their own 3 input / 4 output slots (filled by players now, by the Interface Rack and autocrafting later), not on network storage. Operations are timed on the network thread and applied atomically on the main thread on slot copies; recipes are looked up only on the main thread. |
+| 2026-12-20 | Phase 6: Parallel members share input and output slots; Chain edges deliver into downstream input slots, leftovers go to the member's own outputs. Groups are saved per Controller and edited in a Controller screen or with the Network Tool's Link mode (the tool now has Settings and Link modes). |
+| 2026-12-20 | Phase 6: Machine Servers come from the creative tab only (one per loaded type) until progression adds recipes. Crafting/Assembler handler moved to Phase 9. Cooking gives no XP. Machine progress is not saved. Built-in vanilla types live in the `rackmount` namespace. |
 
 ---
 

@@ -5,6 +5,7 @@ import java.util.UUID;
 import net.minecraft.core.UUIDUtil;
 import net.minecraft.core.component.DataComponentType;
 import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.registries.DeferredHolder;
 import net.neoforged.neoforge.registries.DeferredRegister;
 
@@ -21,6 +22,26 @@ public final class RackmountDataComponents {
     public static final DeferredHolder<DataComponentType<?>, DataComponentType<UUID>> STORAGE_ID =
             COMPONENTS.registerComponentType("storage_id",
                     b -> b.persistent(UUIDUtil.CODEC).networkSynchronized(UUIDUtil.STREAM_CODEC));
+
+    /**
+     * A Machine Server's type (DESIGN.md §7.1): one item, many types. The id of a server type in
+     * datapacks ({@code data/<namespace>/rackmount/server_type/<name>.json}).
+     */
+    public static final DeferredHolder<DataComponentType<?>, DataComponentType<ResourceLocation>> SERVER_TYPE =
+            COMPONENTS.registerComponentType("server_type",
+                    b -> b.persistent(ResourceLocation.CODEC).networkSynchronized(ResourceLocation.STREAM_CODEC));
+
+    /** Network Tool: 0 = rack settings, 1 = link Machine Racks into groups. */
+    public static final DeferredHolder<DataComponentType<?>, DataComponentType<Integer>> TOOL_MODE =
+            COMPONENTS.registerComponentType("tool_mode",
+                    b -> b.persistent(com.mojang.serialization.Codec.INT).networkSynchronized(
+                            net.minecraft.network.codec.ByteBufCodecs.VAR_INT));
+
+    /** Network Tool in link mode: the Machine Rack picked first. */
+    public static final DeferredHolder<DataComponentType<?>, DataComponentType<net.minecraft.core.GlobalPos>> LINK_FROM =
+            COMPONENTS.registerComponentType("link_from",
+                    b -> b.persistent(net.minecraft.core.GlobalPos.CODEC).networkSynchronized(
+                            net.minecraft.core.GlobalPos.STREAM_CODEC));
 
     private RackmountDataComponents() {
     }

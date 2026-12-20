@@ -20,6 +20,12 @@ public final class RackmountMenus {
     public static final Supplier<MenuType<TerminalMenu>> TERMINAL =
             MENUS.register("terminal", () -> IMenuTypeExtension.create(TerminalMenu::client));
 
+    public static final Supplier<MenuType<dev.rackmount.content.menu.MachineRackMenu>> MACHINE_RACK =
+            MENUS.register("machine_rack", () -> IMenuTypeExtension.create(dev.rackmount.content.menu.MachineRackMenu::client));
+
+    public static final Supplier<MenuType<dev.rackmount.content.menu.ControllerMenu>> CONTROLLER =
+            MENUS.register("controller", () -> IMenuTypeExtension.create(dev.rackmount.content.menu.ControllerMenu::client));
+
     private RackmountMenus() {
     }
 }

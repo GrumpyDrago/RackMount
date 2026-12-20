@@ -52,13 +52,22 @@ public final class ControllerBlock extends Block implements NetworkBlock {
         super.onRemove(state, level, pos, newState, movedByPiston);
     }
 
-    /** Right-click: report the network in chat. */
+    /**
+     * Right-click: opens the Controller screen (network summary, machine groups, DESIGN.md §7.5) when
+     * the network has exactly this Controller; otherwise reports the network in chat.
+     */
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hit) {
         if (!(level instanceof ServerLevel serverLevel)) {
             return InteractionResult.SUCCESS;
         }
         NetworkManager manager = NetworkManager.get(serverLevel);
+        var key = manager.keyAt(pos);
+        if (key.isPresent() && key.get().controller().equals(pos) && player instanceof net.minecraft.server.level.ServerPlayer sp) {
+            sp.openMenu(new net.minecraft.world.SimpleMenuProvider((id, inventory, p) ->
+                    new dev.rackmount.content.menu.ControllerMenu(id, inventory, serverLevel, pos, key.get()), getName()), pos);
+            return InteractionResult.CONSUME;
+        }
         var network = manager.networkAt(pos);
         if (network.isEmpty()) {
             player.displayClientMessage(Component.translatable("message.rackmount.controller.building"), false);

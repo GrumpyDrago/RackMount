@@ -45,6 +45,20 @@ public final class RackmountConfig {
     public static final ModConfigSpec.IntValue FLUID_TYPE_LIMIT;
     public static final ModConfigSpec.IntValue TERMINAL_SYNC_TICKS;
 
+    public static final ModConfigSpec.IntValue MACHINE_RACK_PORTS;
+    public static final ModConfigSpec.LongValue MACHINE_RACK_IDLE;
+    public static final ModConfigSpec.LongValue GROUP_OVERHEAD;
+    public static final ModConfigSpec.IntValue MAX_GROUP_SIZE;
+    public static final ModConfigSpec.IntValue SLEEP_AFTER_TICKS;
+    public static final ModConfigSpec.DoubleValue SLEEP_IDLE_FRACTION;
+    public static final ModConfigSpec.IntValue WAKE_TICKS;
+    public static final ModConfigSpec.DoubleValue SPEED_MULTIPLIER;
+    public static final ModConfigSpec.DoubleValue ENERGY_MULTIPLIER;
+    public static final ModConfigSpec.IntValue MAX_OPS_PER_BATCH;
+    public static final ModConfigSpec.IntValue MACHINE_STATUS_TICKS;
+    public static final ModConfigSpec.ConfigValue<java.util.List<? extends String>> SERVER_TYPE_ALLOW;
+    public static final ModConfigSpec.ConfigValue<java.util.List<? extends String>> SERVER_TYPE_DENY;
+
     static {
         ModConfigSpec.Builder b = new ModConfigSpec.Builder();
 
@@ -97,6 +111,9 @@ public final class RackmountConfig {
         TERMINAL_PORTS = b
                 .comment("Ports a Terminal uses.")
                 .defineInRange("terminalPorts", 1, 0, 1_000);
+        MACHINE_RACK_PORTS = b
+                .comment("Ports a Machine Rack uses.")
+                .defineInRange("machineRackPorts", 1, 0, 1_000);
         b.pop();
 
         b.comment("Power in FE (DESIGN.md section 6). Draws are per tick.").push("power");
@@ -127,6 +144,12 @@ public final class RackmountConfig {
         TERMINAL_IDLE = b
                 .comment("Draw of a Terminal.")
                 .defineInRange("terminalIdle", 4L, 0L, 1_000_000L);
+        MACHINE_RACK_IDLE = b
+                .comment("Idle draw of a Machine Rack whose server type sets none, or that has no (known) server.")
+                .defineInRange("machineRackIdle", 8L, 0L, 1_000_000L);
+        GROUP_OVERHEAD = b
+                .comment("Extra idle draw of each Machine Rack in a group beyond the first.")
+                .defineInRange("groupOverheadPerMember", 2L, 0L, 1_000_000L);
         b.pop();
 
         b.comment("Storage Servers (DESIGN.md section 8). Lowering a capacity never deletes contents:",
@@ -154,6 +177,41 @@ public final class RackmountConfig {
         TERMINAL_SYNC_TICKS = b
                 .comment("Ticks between Terminal updates (5 = 4 times a second).")
                 .defineInRange("terminalSyncTicks", 5, 1, 200);
+        b.pop();
+
+        b.comment("Machine Racks and groups (DESIGN.md section 7)").push("machines");
+        MAX_GROUP_SIZE = b
+                .comment("Most Machine Racks in one group.")
+                .defineInRange("maxGroupSize", 16, 1, 1_000);
+        SLEEP_AFTER_TICKS = b
+                .comment("A Machine Rack on Auto Sleep that could not run this long goes to sleep.")
+                .defineInRange("sleepAfterTicks", 600, 0, 1_000_000);
+        SLEEP_IDLE_FRACTION = b
+                .comment("Share of its idle draw a sleeping Machine Rack draws.")
+                .defineInRange("sleepIdleFraction", 0.1, 0.0, 1.0);
+        WAKE_TICKS = b
+                .comment("Ticks a sleeping Machine Rack takes to wake before it runs again.")
+                .defineInRange("wakeTicks", 40, 0, 12_000);
+        SPEED_MULTIPLIER = b
+                .comment("Global speed of every Machine Rack (2.0 = twice as fast).")
+                .defineInRange("speedMultiplier", 1.0, 0.01, 1_000.0);
+        ENERGY_MULTIPLIER = b
+                .comment("Global multiplier on every server type's draws.")
+                .defineInRange("energyMultiplier", 1.0, 0.0, 1_000.0);
+        MAX_OPS_PER_BATCH = b
+                .comment("Most operations a Machine Rack may finish before the main thread checks its slots again.")
+                .defineInRange("maxOpsPerBatch", 64, 1, 4_096);
+        MACHINE_STATUS_TICKS = b
+                .comment("Ticks between machine progress updates shown in rack screens.")
+                .defineInRange("machineStatusTicks", 5, 1, 200);
+        SERVER_TYPE_ALLOW = b
+                .comment("If not empty, only these server types (namespace:name) load.")
+                .defineListAllowEmpty("serverTypeAllow", java.util.List.of(), () -> "minecraft:furnace",
+                        o -> o instanceof String);
+        SERVER_TYPE_DENY = b
+                .comment("Server types (namespace:name) that never load.")
+                .defineListAllowEmpty("serverTypeDeny", java.util.List.of(), () -> "minecraft:furnace",
+                        o -> o instanceof String);
         b.pop();
 
         SPEC = b.build();

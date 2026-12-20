@@ -1,0 +1,11 @@
+{
+  "machine_item": "minecraft:furnace",
+  "recipe_types": [
+    "minecraft:smelting"
+  ],
+  "handler": "rackmount:cooking",
+  "ticks_per_operation": "recipe",
+  "energy_per_tick": 20,
+  "idle_energy_per_tick": 8,
+  "tier": 1
+}

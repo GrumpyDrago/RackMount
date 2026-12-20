@@ -1,6 +1,9 @@
 package dev.rackmount.packet;
 
+import dev.rackmount.content.menu.ControllerMenu;
 import dev.rackmount.content.menu.TerminalMenu;
+import dev.rackmount.data.ServerTypes;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.player.Player;
 import net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent;
 import net.neoforged.neoforge.network.registration.PayloadRegistrar;
@@ -12,7 +15,7 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
  */
 public final class RackmountPackets {
 
-    private static final String VERSION = "1";
+    private static final String VERSION = "2";
 
     private RackmountPackets() {
     }
@@ -37,6 +40,24 @@ public final class RackmountPackets {
                 menu.session().fill(payload.key());
             }
         });
+        registerMachines(registrar);
+    }
+
+    private static void registerMachines(PayloadRegistrar registrar) {
+        registrar.playToClient(GroupsPayload.TYPE, GroupsPayload.STREAM_CODEC, (payload, context) -> {
+            if (context.player() != null && context.player().containerMenu instanceof ControllerMenu menu
+                    && menu.containerId == payload.containerId()) {
+                menu.applyView(payload);
+            }
+        });
+        registrar.playToServer(GroupEditPayload.TYPE, GroupEditPayload.STREAM_CODEC, (payload, context) -> {
+            if (context.player() instanceof ServerPlayer player && player.containerMenu instanceof ControllerMenu menu
+                    && menu.containerId == payload.containerId()) {
+                menu.edit(player, payload);
+            }
+        });
+        registrar.playToClient(ServerTypesPayload.TYPE, ServerTypesPayload.STREAM_CODEC,
+                (payload, context) -> ServerTypes.setClient(payload.types()));
     }
 
     private static TerminalMenu openTerminal(Player player, int containerId) {

@@ -3,7 +3,9 @@ package dev.rackmount.content;
 import dev.rackmount.Rackmount;
 import dev.rackmount.content.block.CableBlock;
 import dev.rackmount.content.item.BatteryModuleItem;
+import dev.rackmount.content.item.MachineServerItem;
 import dev.rackmount.content.item.NetworkToolItem;
+import dev.rackmount.data.ServerTypes;
 import dev.rackmount.content.item.StorageServerItem;
 import dev.rackmount.storage.StorageKind;
 import java.util.ArrayList;
@@ -43,6 +45,10 @@ public final class RackmountItems {
             NetworkToolItem::new, new Item.Properties().stacksTo(1));
     public static final DeferredItem<BlockItem> STORAGE_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.STORAGE_RACK);
     public static final DeferredItem<BlockItem> TERMINAL = ITEMS.registerSimpleBlockItem(RackmountBlocks.TERMINAL);
+    public static final DeferredItem<BlockItem> MACHINE_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.MACHINE_RACK);
+    /** One item for every machine; the {@code server_type} component says which (DESIGN.md §7.1). */
+    public static final DeferredItem<MachineServerItem> MACHINE_SERVER = ITEMS.registerItem("machine_server",
+            MachineServerItem::new, new Item.Properties().stacksTo(1));
     /** Item Storage Server T1-T4, then Fluid Storage Server T1-T4. */
     public static final List<DeferredItem<StorageServerItem>> STORAGE_SERVERS = new ArrayList<>();
     public static final Map<NodeColor, DeferredItem<BlockItem>> CABLES = new EnumMap<>(NodeColor.class);
@@ -79,6 +85,10 @@ public final class RackmountItems {
                         output.accept(STORAGE_RACK.get());
                         output.accept(TERMINAL.get());
                         STORAGE_SERVERS.forEach(item -> output.accept(item.get()));
+                        output.accept(MACHINE_RACK.get());
+                        // One Machine Server per loaded type (no recipes yet, DESIGN.md §13).
+                        ServerTypes.client().keySet().forEach(type ->
+                                output.accept(MachineServerItem.of(MACHINE_SERVER.get(), type)));
                         CABLES.values().forEach(item -> output.accept(item.get()));
                     })
                     .build());

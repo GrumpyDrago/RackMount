@@ -1,5 +1,6 @@
 package dev.rackmount.core.power;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -52,6 +53,8 @@ public final class NetworkPower<P> {
     private Set<P> powered = Set.of();
     /** Tick at which a rack was shut down for lack of power. */
     private final Map<P, Long> offSince = new HashMap<>();
+    /** Draws this tick that replace the configured ones (Machine Racks, DESIGN.md §6.3). */
+    private Map<P, Long> drawOverrides = Map.of();
     private long version;
     private long lastTick = Long.MIN_VALUE;
 
@@ -120,12 +123,34 @@ public final class NetworkPower<P> {
         }
     }
 
+    /**
+     * Draws for the next ticks that replace the configured draw of these racks (a Machine Rack draws
+     * more while it runs and less while it sleeps, DESIGN.md §6.3). Racks not in the map keep their
+     * configured draw; ids that are not consumers are ignored.
+     */
+    public void setDraws(Map<P, Long> draws) {
+        this.drawOverrides = Map.copyOf(draws);
+    }
+
+    private List<PowerAllocator.Consumer<P>> consumers() {
+        if (drawOverrides.isEmpty()) {
+            return config.consumers();
+        }
+        List<PowerAllocator.Consumer<P>> out = new ArrayList<>(config.consumers().size());
+        for (PowerAllocator.Consumer<P> c : config.consumers()) {
+            Long draw = drawOverrides.get(c.id());
+            out.add(draw == null || draw == c.draw() ? c
+                    : new PowerAllocator.Consumer<>(c.id(), Math.max(0, draw), c.priority(), c.critical(), c.addedAt()));
+        }
+        return out;
+    }
+
     /** One network tick: take incoming energy, decide what runs and pay for it. */
     public void tick(long tick) {
         collectInbox();
         lastTick = tick;
         Set<P> before = powered;
-        PowerAllocator.Plan<P> plan = PowerAllocator.plan(stored, config.infrastructureDraw(), config.consumers(),
+        PowerAllocator.Plan<P> plan = PowerAllocator.plan(stored, config.infrastructureDraw(), consumers(),
                 id -> before.contains(id) || mayRestart(id, tick));
         stored -= plan.draw();
         lastDraw = plan.draw();

@@ -9,6 +9,8 @@ import dev.rackmount.core.runtime.EffectQueue;
 import dev.rackmount.core.runtime.NetworkHost;
 import dev.rackmount.core.runtime.NetworkRuntime;
 import dev.rackmount.core.power.NetworkPower;
+import dev.rackmount.core.processing.MachineLink;
+import dev.rackmount.core.processing.Machines;
 import dev.rackmount.core.power.PowerLink;
 import dev.rackmount.core.storage.StorageUnit;
 import dev.rackmount.storage.FluidKey;
@@ -110,15 +112,24 @@ public final class RuntimeService {
 
     /**
      * Starts a network with the energy it had when it last stopped or was saved (DESIGN.md §6.2).
-     * {@code link} carries its Controller energy in and its power snapshots out.
+     * {@code link} carries its Controller energy in and its power snapshots out; {@code machines}
+     * carries finished machine operations and rack views out.
      */
     NetworkHost<RackNetwork> startNetwork(Topology<BlockPos> topology, long gameTime, NetworkKey key,
                                                               NetworkPower.Config<BlockPos> power,
-                                                              PowerLink<BlockPos> link) {
+                                                              PowerLink<BlockPos> link, MachineLink<BlockPos> machines) {
         long id = nextNetworkId++;
         networkKeys.put(id, key);
         NetworkPower<BlockPos> pool = new NetworkPower<>(registry.networkEnergy(key), power, link);
-        return runtime.start(id, new RackNetwork(id, topology, pool), gameTime);
+        return runtime.start(id, new RackNetwork(id, topology, pool, machines), gameTime);
+    }
+
+    /** Sleep, speed and view settings for the network's Machine Racks (DESIGN.md §7.4, §11). */
+    void configureMachines(NetworkHost<RackNetwork> host, Machines.Settings settings, int viewTicks) {
+        runtime.post(host, s -> {
+            s.machines().configure(settings);
+            s.setMachineViewInterval(viewTicks);
+        });
     }
 
     /**

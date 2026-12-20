@@ -1,0 +1,29 @@
+package dev.rackmount.content.blockentity;
+
+/** What a Machine Rack's screen shows. Network states first, then why a rack has no work. */
+public enum MachineStatus {
+    RUNNING,
+    IDLE,
+    SLEEPING,
+    WAKING,
+    NO_POWER,
+    /** Not part of a running network. */
+    OFFLINE,
+    NO_SERVER,
+    UNKNOWN_TYPE,
+    /** Inputs make no recipe (or no stonecutter output is chosen). */
+    NO_RECIPE,
+    /** A recipe, but the outputs have no room. */
+    OUTPUT_FULL,
+    /** In a group that is not valid (mixed types, cycle, too large): stopped until fixed. */
+    BAD_GROUP;
+
+    public String key() {
+        return name().toLowerCase(java.util.Locale.ROOT);
+    }
+
+    public static MachineStatus byId(int id) {
+        MachineStatus[] all = values();
+        return id >= 0 && id < all.length ? all[id] : OFFLINE;
+    }
+}

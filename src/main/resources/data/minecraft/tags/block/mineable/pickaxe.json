@@ -7,6 +7,7 @@
     "rackmount:load_bank_rack",
     "rackmount:storage_rack",
     "rackmount:terminal",
+    "rackmount:machine_rack",
     "rackmount:cable",
     "rackmount:white_cable",
     "rackmount:orange_cable",

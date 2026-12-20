@@ -30,6 +30,8 @@ public final class RackmountClient {
     private static void onMenuScreens(RegisterMenuScreensEvent event) {
         event.register(RackmountMenus.STORAGE_RACK.get(), StorageRackScreen::new);
         event.register(RackmountMenus.TERMINAL.get(), TerminalScreen::new);
+        event.register(RackmountMenus.MACHINE_RACK.get(), MachineRackScreen::new);
+        event.register(RackmountMenus.CONTROLLER.get(), ControllerScreen::new);
     }
 
     static int tint(NodeColor color) {
