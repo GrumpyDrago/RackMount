@@ -71,13 +71,13 @@ A digital storage, processing and autocrafting mod built around **server racks**
 | Load Bank Rack (creative) | 1 | — | Creative-only test load (no recipe): draws `loadBankRackDraw` with the normal rack settings, so players and pack makers can try power setups. |
 | Machine Rack | 1 | 1 Machine Server, 3 input + 4 output slots | Runs one machine type virtually on its own input slots (§7.4). Screen: server slot, inputs, outputs (take-only), progress and status, output choice for recipes with a choice (stonecutter), Auto Sleep / Always Ready, group. Players fill and empty the slots for now; the Interface Rack and autocrafting use them later. Breaking it drops the server and all slot contents. |
 | Storage Rack | 1 | 8 Storage Server slots | Item / fluid / chemical storage. Right-click opens its screen: the 8 slots (state shown per slot: empty, offline, mounted, waiting, ID conflict) and its storage priority (§8.4). The slots are not exposed to hoppers or pipes. Breaking it drops the servers; their contents stay in the registry (§8.2). |
-| Pattern Rack | 1 | up to 9 Patterns | Makes patterns available for autocrafting. |
-| Compute Rack | 2 | Memory + Co-processor modules | Runs crafting jobs. |
+| Pattern Rack | 1 | up to 9 Patterns | Makes its valid patterns available for autocrafting while powered. Screen: 9 pattern slots and a pattern priority −99..99 (§9.1). Breaking it drops the patterns. |
+| Compute Rack | 2 | 4 Memory + 4 Co-processor modules | Runs crafting jobs (§9.2) while powered. Screen: module slots, running jobs / parallel jobs, memory per job. Draws more for each running job. Breaking it drops the modules. |
 | Interface Rack | 1 | 9-slot import buffer, 1 fluid buffer, 9 export slots | Item/fluid exchange with the world (§14.3). Faces the block it is placed against (like a hopper): exports go only there; imports come from any side. Screen: import buffer (items can be taken out), buffered fluid, export slots (click with an item to set a filter; a filled container filters its fluid), per slot Keep N / Push all and Item / Fluid. Breaking it drops its buffer. |
 | Security Rack | 0 | up to 18 Access Cards | Access control (§10). One rules a network: a second one stays disconnected. Only the owner opens its screen: 18 card slots (bound cards only); right-click a card to select it, then toggle its six permissions. Breaking it drops the cards. Critical by default. |
 | Access Point Rack | 1 | — | Wireless range for Wireless Terminals of its network (§10): `accessPointRange` blocks, same dimension, while it is ONLINE. |
-| Terminal | 1 | — | Player access to storage + crafting requests. Items and Fluids tabs, search (`@mod` filters by mod), sort by count or name (§14.4). Items: click takes a stack, right-click half, shift-click into the inventory; clicking with an item inserts it (right-click: one); shift-clicking an inventory slot inserts it. Fluids: click a fluid with an empty container to fill it; click with a filled container to pour it in. Works only while the Terminal itself is powered. |
-| Pattern Terminal | 1 | — | Terminal + pattern encoding. |
+| Terminal | 1 | — | Player access to storage + crafting requests. Items, Fluids and Jobs tabs, search (`@mod` filters by mod), sort by count or name (§14.4). Items: click takes a stack, right-click half, shift-click into the inventory; clicking with an item inserts it (right-click: one); shift-clicking an inventory slot inserts it. Fluids: click a fluid with an empty container to fill it; click with a filled container to pour it in. Craftable items are listed too ("Craft" when none is stored): middle-click one, or click one with none stored, to enter an amount, see the plan and start it (§9.3). Jobs: the network's jobs with progress and status; × cancels. Works only while the Terminal itself is powered. |
+| Pattern Terminal | 1 | — | Terminal + pattern encoder on the right: Crafting/Processing mode, a 3×3 grid of ghost inputs (click with an item to set a copy; processing: the same item adds one, right-click removes one), the outputs (filled in from the recipe), server type and output choice (processing), Blank Pattern slot, Encode, Clear. Encoding turns one Blank Pattern into an Encoded Pattern, or rewrites the Encoded Pattern in the output slot. Its two pattern slots are given back when the screen closes. |
 
 ### 3.2 Items
 
@@ -87,9 +87,9 @@ A digital storage, processing and autocrafting mod built around **server racks**
 | Item Storage Server T1–T4 | Contents stored in world save data, referenced by ID (§8.2). The ID is assigned when the server first goes into a Storage Rack. Tooltip: tier, capacity, type limit and a short ID; never the contents. Stacks to 1. |
 | Fluid Storage Server T1–T4 | Same, in mB. The ID records its kind: a fluid ID never mounts as items and vice versa. |
 | Chemical Storage Server T1–T4 | Usable only when Mekanism is installed (§12). |
-| Blank Pattern / Encoded Pattern | Crafting or processing pattern (§9). |
-| Memory Module T1–T3 | Compute Rack: max items in flight per job. |
-| Co-processor T1–T3 | Compute Rack: number of parallel jobs. |
+| Blank Pattern / Encoded Pattern | Crafting or processing pattern (§9.1), stored on the item as a data component (the recipe, not contents). Tooltip: kind, machine, inputs, outputs. Blank stacks to 64, encoded to 1. Creative tab for now. |
+| Memory Module T1–T3 | Compute Rack: memory per job (items a job holds plus what its remaining crafts make). The rack's memory is the sum of its modules. Stacks to 16. |
+| Co-processor T1–T3 | Compute Rack: number of parallel jobs (sum of its modules). Stacks to 16. |
 | Battery Module T1–T3 | UPS Rack capacity. Holds no energy itself (§6.2). |
 | Network Tool | Two modes, switched by sneak-right-clicking the air. **Settings:** right-click = next priority (0–9, wrapping), sneak-right-click = toggle Critical; on a Controller, reports power. **Link:** right-click a Machine Rack to pick it, then another to link them (§7.5); the linked rack becomes the next pick, so chains are clicked in order. Sneak-right-click a rack takes it out of its group. |
 | Blank / Bound Access Card | Right-click a blank card to bind it to yourself (a stack gives one bound card); the holder sneak-right-clicks to blank it again. A bound card holds the holder's UUID and name and its permission flags (default View, Insert, Extract), which the Security Rack's owner sets (§10). Stacks to 16 blank. |
@@ -261,28 +261,31 @@ Storage Racks have a **storage priority** (−99..99, default 0, set in the rack
 ## 9. Autocrafting (full scope)
 
 ### 9.1 Patterns
-- Encoded in a Pattern Terminal onto a Blank Pattern.
-- **Crafting pattern:** a crafting-table recipe; executed by an **Assembler** Machine Server.
-- **Processing pattern:** inputs → outputs + a target **server type** (or a specific Group).
-- **External processing pattern (optional, Phase 9):** targets an Interface Rack, for machines that aren't servers. This is how unsupported mods' machines can still be used.
-- Patterns are installed in Pattern Racks. Duplicate patterns for the same output resolve by Pattern Rack priority.
+- Encoded in a Pattern Terminal onto a Blank Pattern. The outputs always come from the recipe the inputs make (looked up on the server), never typed by the player.
+- **Crafting pattern:** a 3×3 crafting-table grid, one item per slot; its outputs are the result plus the recipe's remainders. Executed by an **Assembler** Machine Server (built-in type `rackmount:assembler`, handler `rackmount:crafting`): it targets the handler, so any server type using that handler can run it.
+- **Processing pattern:** inputs → outputs + a target **server type**. Its inputs are exactly what one operation of that type takes (the encoder rewrites the grid to the operation's needs), so a plan and a running job count the same items. Stonecutter-like types store the chosen output.
+- Group targets and external processing through an Interface Rack are not in Phase 9 (see Decision log); a later phase may add them.
+- Patterns are installed in Pattern Racks. Several patterns for the same output: one whose machine the network has first, then the higher Pattern Rack priority, then rack order.
 
 ### 9.2 Compute
-- Compute Racks hold Memory Modules (max items in flight per job) and Co-processors (parallel jobs).
-- A job requires one free co-processor slot and enough memory.
+- Compute Racks hold Memory Modules and Co-processors. A rack's memory is the sum of its memory modules; its parallel jobs the sum of its co-processors.
+- A job runs on one powered Compute Rack with a free job slot and memory ≥ the job's size: the items it holds plus what its remaining crafts make (at the start: everything taken from storage plus everything crafted). A job that no rack can take waits ("Waiting for a Compute Rack"); a job is not started when no rack could take it now.
 
 ### 9.3 Job lifecycle
 1. **Request** from Terminal (item + amount).
 2. **Plan** on a planner pool thread against a **read-only snapshot** of storage + patterns. Produces a tree of steps, totals, missing items. Detects cycles; max depth config (default 32); time budget per plan (default 50 ms) before reporting "too complex".
 3. **Preview** shown to the player (uses, crafts, missing). Player confirms.
-4. **Reserve** all leaf inputs atomically on the network thread. If the snapshot is stale and reservation fails, re-plan once, then report.
-5. **Execute:** steps dispatched to idle Machine Racks / Groups of the right type, respecting dependencies. Intermediate outputs stay in the job buffer.
-6. **Complete:** final outputs go to storage (or the requesting player/terminal). Cancel at any time returns everything in the job buffer to storage.
+4. **Take** all leaf inputs out of storage in one transaction on the network thread (all or nothing); they become the job's **buffer**, saved with the job. If storage changed and that fails, re-plan once, then report.
+5. **Execute:** a step's crafts are lent to **idle** Machine Racks of the right type (powered, not in a broken group, own slots making nothing). The rack spends its own time and energy and shows "Crafting"; the items never enter its slots: a batch's inputs are held by the job, and its outputs go to the job's buffer when the batch finishes. A rack busy with its own slots is never borrowed. Steps run when their inputs are in the buffer, so dependencies order themselves.
+6. **Complete:** the buffer (the final outputs and any surplus) goes back to storage; what does not fit is tried again every `jobReturnRetryTicks`. The requesting player is told. Cancel at any time releases running batches (their inputs go back to the buffer) and returns the buffer to storage the same way.
 
 ### 9.4 Rules
-- Jobs survive save/load (job state in SavedData).
-- No job may consume an item it didn't reserve.
+- Jobs survive save/load (job state in SavedData `rackmount_jobs`, keyed by network: Controller position and dimension). Running batches are not saved: their inputs are saved in the buffer and the crafts run again.
+- No job may consume an item it didn't take. Item conservation of a job (buffer, batches, finishes, cancel) is enforced by `core` `CraftJob` and its randomized tests.
+- A lent rack that is broken, loses its server or its type, or a network that stops: the batch's inputs go back to the job; progress is lost, never items.
+- Breaking the Controller cancels its jobs and drops their items at the Controller.
 - If a required server type is missing from the network, the plan says so explicitly.
+- Planning, starting and cancelling need the Craft permission (§10).
 
 ---
 
@@ -297,7 +300,7 @@ Storage Racks have a **storage priority** (−99..99, default 0, set in the rack
 - Blocks with no recorded placer (placed before Phase 8, or by `/setblock`) count as authorized.
 - Fake players (other mods' placers): recorded as a fake-player UUID that never has BUILD, unless config `allowFakePlayerBuild` (default false) is on, in which case they are not recorded.
 - Operators: config `opsBypassSecurity` (default false) gives operators (level 2+) every permission.
-- Enforcement points: VIEW opens the Terminal, the Wireless Terminal and the Controller screen and reads Controller info with the Network Tool; INSERT puts items and fluids in through a Terminal; EXTRACT takes them out; CONFIGURE opens rack screens (Storage, Machine, Interface), changes UPS modules, groups, priorities and Critical; BUILD also covers recolouring cables. CRAFT is stored now and used by autocrafting (Phase 9). A denied action shows "You need the … permission" on the action bar.
+- Enforcement points: VIEW opens the Terminal, the Wireless Terminal and the Controller screen and reads Controller info with the Network Tool; INSERT puts items and fluids in through a Terminal; EXTRACT takes them out; CONFIGURE opens rack screens (Storage, Machine, Interface, Pattern, Compute), changes UPS modules, groups, priorities and Critical; BUILD also covers recolouring cables. CRAFT plans, starts and cancels crafting jobs (§9). A denied action shows "You need the … permission" on the action bar.
 - All permission checks happen on the **server** side; clients only display.
 
 ---
@@ -327,9 +330,14 @@ Storage Racks have a **storage priority** (−99..99, default 0, set in the rack
 | Storage Rack idle / ports | 4 FE/t (+ its servers) / 1 |
 | Terminal idle / ports | 4 FE/t / 1 |
 | Battery Module T1–T3 | 1M / 4M / 16M FE |
-| Compute Rack idle | 16 FE/t (+ active 32 FE/t per running job) |
-| Memory Module T1–T3 | 1k / 4k / 16k items in flight |
+| Compute Rack idle / ports | 16 FE/t (+ active 32 FE/t per running job) / 2 |
+| Pattern Rack idle / ports | 4 FE/t / 1 |
+| Memory Module T1–T3 | 1k / 4k / 16k items per job |
 | Co-processor T1–T3 | 1 / 2 / 4 parallel jobs |
+| Max plan depth / plan time budget | 32 / 50 ms |
+| Planner threads | 1 |
+| Max craft request | 1,000,000 |
+| Job list sync / job return retry | every 20 ticks / 40 ticks |
 | Interface export interval | 10 ticks, backoff to 100 when idle |
 | Interface Rack idle / ports | 8 FE/t / 1 |
 | Interface fluid buffer | 16,000 mB |
@@ -545,6 +553,10 @@ Read docs/DESIGN.md before making changes. It is the source of truth.
 | 2026-12-20 | GameTest runs pace the main thread to the network threads (test-only system property), because the GameTest server does not wait between ticks. |
 | 2026-12-20 | Phase 8: wireless range comes from a new Access Point Rack (1 port, `accessPointRange`, same dimension), not an upgrade on the terminal. The Wireless Terminal links to a Controller. |
 | 2026-12-20 | Phase 8: a player binds a blank Access Card to themselves; the Security Rack owner sets its flags. Blocks with no recorded placer count as authorized. Operators bypass security only with `opsBypassSecurity` (default off). |
+| 2026-12-20 | Phase 9: jobs run on **virtual, idle racks**: a step's batch is lent to an idle Machine Rack of the right type, which spends its time and energy while the items stay with the job (never in the rack's slots). Racks busy with their own slots are not borrowed. |
+| 2026-12-20 | Phase 9: starting a job takes all its inputs out of storage at once into a job buffer saved with the job (instead of reservations held across restarts). Memory per job counts what a job holds plus what its remaining crafts make. |
+| 2026-12-20 | Phase 9: patterns target server types only (crafting patterns target the crafting handler); Group targets and Interface Rack external processing are left for later. Pattern outputs come from the recipe, looked up by the Pattern Terminal. |
+| 2026-12-20 | Phase 9: crafting packets carry protocol version 4; Pattern Terminal is its own block (Terminal block entity) and menu type. |
 | 2026-12-20 | Phase 8: BUILD is judged per connected component on every rebuild (core `NetworkIndex.Access`): unauthorized blocks are walls, and a second Security Rack is excluded the same way, so a network never has two rulers and no block is in two networks. |
 
 ---

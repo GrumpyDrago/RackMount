@@ -45,7 +45,7 @@ public final class RackmountBlocks {
             StorageRackBlock::new, machine());
 
     public static final DeferredBlock<TerminalBlock> TERMINAL = BLOCKS.registerBlock("terminal",
-            TerminalBlock::new, machine());
+            p -> new TerminalBlock(false, p), machine());
 
     public static final DeferredBlock<dev.rackmount.content.block.MachineRackBlock> MACHINE_RACK =
             BLOCKS.registerBlock("machine_rack", dev.rackmount.content.block.MachineRackBlock::new, machine());
@@ -58,6 +58,18 @@ public final class RackmountBlocks {
 
     public static final DeferredBlock<dev.rackmount.content.block.AccessPointRackBlock> ACCESS_POINT_RACK =
             BLOCKS.registerBlock("access_point_rack", dev.rackmount.content.block.AccessPointRackBlock::new, machine());
+
+    public static final DeferredBlock<dev.rackmount.content.block.ModuleRackBlock> PATTERN_RACK =
+            BLOCKS.registerBlock("pattern_rack", p -> new dev.rackmount.content.block.ModuleRackBlock(
+                    dev.rackmount.content.menu.ModuleRackMenu.Kind.PATTERN, p), machine());
+
+    public static final DeferredBlock<dev.rackmount.content.block.ModuleRackBlock> COMPUTE_RACK =
+            BLOCKS.registerBlock("compute_rack", p -> new dev.rackmount.content.block.ModuleRackBlock(
+                    dev.rackmount.content.menu.ModuleRackMenu.Kind.COMPUTE, p), machine());
+
+    /** A Terminal with pattern encoding (DESIGN.md §3.1, §9.1). */
+    public static final DeferredBlock<TerminalBlock> PATTERN_TERMINAL = BLOCKS.registerBlock("pattern_terminal",
+            p -> new TerminalBlock(true, p), machine());
 
     /** "cable" (uncolored) and "&lt;dye&gt;_cable" for the 16 colors. */
     public static final Map<NodeColor, DeferredBlock<CableBlock>> CABLES = new EnumMap<>(NodeColor.class);

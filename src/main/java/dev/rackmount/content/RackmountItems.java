@@ -53,6 +53,26 @@ public final class RackmountItems {
             dev.rackmount.content.item.AccessCardItem::new, new Item.Properties().stacksTo(16));
     public static final DeferredItem<dev.rackmount.content.item.WirelessTerminalItem> WIRELESS_TERMINAL = ITEMS.registerItem(
             "wireless_terminal", dev.rackmount.content.item.WirelessTerminalItem::new, new Item.Properties().stacksTo(1));
+    public static final DeferredItem<BlockItem> PATTERN_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.PATTERN_RACK);
+    public static final DeferredItem<BlockItem> COMPUTE_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.COMPUTE_RACK);
+    public static final DeferredItem<BlockItem> PATTERN_TERMINAL = ITEMS.registerSimpleBlockItem(RackmountBlocks.PATTERN_TERMINAL);
+    public static final DeferredItem<Item> BLANK_PATTERN = ITEMS.registerSimpleItem("blank_pattern", new Item.Properties());
+    public static final DeferredItem<dev.rackmount.content.item.EncodedPatternItem> ENCODED_PATTERN = ITEMS.registerItem(
+            "encoded_pattern", dev.rackmount.content.item.EncodedPatternItem::new, new Item.Properties().stacksTo(1));
+    /** Memory Module T1-T3, then Co-processor T1-T3. */
+    public static final List<DeferredItem<dev.rackmount.content.item.ComputeModuleItem>> COMPUTE_MODULES = new ArrayList<>();
+
+    static {
+        for (var kind : dev.rackmount.content.item.ComputeModuleItem.Kind.values()) {
+            for (int tier = 1; tier <= 3; tier++) {
+                int t = tier;
+                String name = (kind == dev.rackmount.content.item.ComputeModuleItem.Kind.MEMORY ? "memory_module_t" : "coprocessor_t") + tier;
+                COMPUTE_MODULES.add(ITEMS.registerItem(name, p -> new dev.rackmount.content.item.ComputeModuleItem(kind, t, p),
+                        new Item.Properties().stacksTo(16)));
+            }
+        }
+    }
+
     /** One item for every machine; the {@code server_type} component says which (DESIGN.md §7.1). */
     public static final DeferredItem<MachineServerItem> MACHINE_SERVER = ITEMS.registerItem("machine_server",
             MachineServerItem::new, new Item.Properties().stacksTo(1));
@@ -98,6 +118,11 @@ public final class RackmountItems {
                         output.accept(ACCESS_POINT_RACK.get());
                         output.accept(ACCESS_CARD.get());
                         output.accept(WIRELESS_TERMINAL.get());
+                        output.accept(PATTERN_TERMINAL.get());
+                        output.accept(PATTERN_RACK.get());
+                        output.accept(COMPUTE_RACK.get());
+                        output.accept(BLANK_PATTERN.get());
+                        COMPUTE_MODULES.forEach(item -> output.accept(item.get()));
                         // One Machine Server per loaded type (no recipes yet, DESIGN.md §13).
                         ServerTypes.client().keySet().forEach(type ->
                                 output.accept(MachineServerItem.of(MACHINE_SERVER.get(), type)));

@@ -29,7 +29,11 @@ BATTERY_COLORS = {1: (200, 60, 60), 2: (230, 180, 50), 3: (80, 200, 230)}
 TIER_COLORS = {1: (150, 150, 155), 2: (230, 180, 50), 3: (80, 200, 230), 4: (180, 90, 220)}
 STORAGE_KINDS = {"item": (70, 130, 220), "fluid": (60, 190, 200)}
 STORAGE_SERVERS = [f"{kind}_storage_server_t{tier}" for kind in STORAGE_KINDS for tier in TIER_COLORS]
-STATUS_RACKS = ["load_bank_rack", "storage_rack", "terminal", "machine_rack", "security_rack", "access_point_rack"]
+STATUS_RACKS = ["load_bank_rack", "storage_rack", "terminal", "machine_rack", "security_rack", "access_point_rack",
+                "pattern_rack", "compute_rack", "pattern_terminal"]
+ALL_BLOCKS = ["controller", "switch_rack", "ups_rack", "load_bank_rack", "storage_rack", "terminal", "machine_rack",
+              "interface_rack", "security_rack", "access_point_rack", "pattern_rack", "compute_rack", "pattern_terminal"]
+MODULE_TIERS = {1: (180, 180, 190), 2: (230, 190, 60), 3: (90, 220, 230)}
 DIRECTIONS = {  # blockstate property -> rotation of the north-facing arm model
     "north": {}, "east": {"y": 90}, "south": {"y": 180}, "west": {"y": 270},
     "up": {"x": 270}, "down": {"x": 90},
@@ -148,6 +152,73 @@ def terminal_front(light):
         px[12][x] = (36, 38, 44)
     for x in range(11, 14):
         px[14][x] = light
+    return px
+
+
+def pattern_rack_front(light):
+    px = casing()
+    for i in range(3):
+        for y in range(3 + i * 3, 5 + i * 3):
+            for x in range(3, 13):
+                px[y][x] = (40, 70, 140) if (x + i) % 3 else (120, 170, 240)
+    for x in range(11, 14):
+        px[13][x] = light
+    return px
+
+
+def compute_rack_front(light):
+    px = casing()
+    for y in range(3, 11):
+        for x in range(3, 13):
+            px[y][x] = (24, 40, 28)
+    for y in (4, 6, 8):
+        for x in range(4, 12):
+            px[y][x] = (70, 200, 90) if (x * 7 + y) % 4 else (200, 240, 120)
+    for x in range(11, 14):
+        px[13][x] = light
+    return px
+
+
+def pattern_terminal_front(light):
+    px = terminal_front(light)
+    for y in (4, 6, 8):
+        for x in range(4, 12, 2):
+            px[y][x] = (120, 170, 240)
+    return px
+
+
+def pattern_item(encoded):
+    px = item_canvas()
+    for y in range(2, 14):
+        for x in range(3, 13):
+            px[y][x] = (40, 44, 52, 255)
+    for y in range(3, 13):
+        for x in range(4, 12):
+            px[y][x] = (70, 90, 120, 255)
+    if encoded:
+        for y in (5, 7, 9, 11):
+            for x in range(5, 11):
+                if (x + y) % 3:
+                    px[y][x] = (120, 200, 250, 255)
+    return px
+
+
+def module_item(memory, tier_color):
+    px = item_canvas()
+    for y in range(4, 12):
+        for x in range(1, 15):
+            px[y][x] = (20, 90, 40, 255) if memory else (30, 34, 40, 255)
+    if memory:
+        for x in range(2, 14, 3):
+            for y in range(5, 9):
+                px[y][x] = (30, 30, 30, 255)
+                px[y][x + 1] = (30, 30, 30, 255)
+    else:
+        for y in range(5, 11):
+            for x in range(5, 11):
+                px[y][x] = (90, 94, 104, 255)
+    for x in range(2, 14):
+        px[11][x] = tier_color + (255,)
     return px
 
 
@@ -352,6 +423,9 @@ def main() -> int:
         write_png(tex / f"interface_rack_{status}.png", interface_rack_side(light))
         write_png(tex / f"security_rack_{status}.png", security_rack_front(light))
         write_png(tex / f"access_point_rack_{status}.png", access_point_front(light))
+        write_png(tex / f"pattern_rack_{status}.png", pattern_rack_front(light))
+        write_png(tex / f"compute_rack_{status}.png", compute_rack_front(light))
+        write_png(tex / f"pattern_terminal_{status}.png", pattern_terminal_front(light))
     write_png(tex / "interface_rack_front.png", interface_rack_front())
     write_png(tex / "ups_rack_front.png", ups_front())
     item_tex = ASSETS / "textures" / "item"
@@ -361,6 +435,11 @@ def main() -> int:
     write_png(item_tex / "machine_server.png", machine_server_item())
     write_png(item_tex / "access_card.png", card_item())
     write_png(item_tex / "wireless_terminal.png", wireless_item())
+    write_png(item_tex / "blank_pattern.png", pattern_item(False))
+    write_png(item_tex / "encoded_pattern.png", pattern_item(True))
+    for tier, color in MODULE_TIERS.items():
+        write_png(item_tex / f"memory_module_t{tier}.png", module_item(True, color))
+        write_png(item_tex / f"coprocessor_t{tier}.png", module_item(False, color))
     for kind, kind_color in STORAGE_KINDS.items():
         for tier, tier_color in TIER_COLORS.items():
             write_png(item_tex / f"{kind}_storage_server_t{tier}.png", storage_server_item(kind_color, tier_color))
@@ -415,7 +494,9 @@ def main() -> int:
     write_json(models / "item" / "ups_rack.json", {"parent": f"{NS}:block/ups_rack"})
 
     # Plain items.
-    for name in [f"battery_module_t{t}" for t in BATTERY_COLORS] + ["network_tool", "machine_server", "access_card", "wireless_terminal"] + STORAGE_SERVERS:
+    for name in [f"battery_module_t{t}" for t in BATTERY_COLORS] + ["network_tool", "machine_server", "access_card", "wireless_terminal",
+                                                                 "blank_pattern", "encoded_pattern"] \
+            + [f"memory_module_t{t}" for t in MODULE_TIERS] + [f"coprocessor_t{t}" for t in MODULE_TIERS] + STORAGE_SERVERS:
         write_json(models / "item" / f"{name}.json",
                    {"parent": "minecraft:item/generated", "textures": {"layer0": f"{NS}:item/{name}"}})
 
@@ -603,6 +684,71 @@ def main() -> int:
         "message.rackmount.wireless.out_of_range": "No Access Point of the linked network in range.",
         "tooltip.rackmount.wireless.unlinked": "Sneak-right-click a Controller to link it",
         "tooltip.rackmount.wireless.linked": "Linked to %s %s %s in %s",
+        # Phase 9: autocrafting (DESIGN.md 9).
+        "block.rackmount.pattern_rack": "Pattern Rack",
+        "block.rackmount.compute_rack": "Compute Rack",
+        "block.rackmount.pattern_terminal": "Pattern Terminal",
+        "item.rackmount.blank_pattern": "Blank Pattern",
+        "item.rackmount.encoded_pattern": "Encoded Pattern",
+        "item.rackmount.encoded_pattern.for": "Encoded Pattern: %s",
+        "item.rackmount.memory_module_t1": "Memory Module T1",
+        "item.rackmount.memory_module_t2": "Memory Module T2",
+        "item.rackmount.memory_module_t3": "Memory Module T3",
+        "item.rackmount.coprocessor_t1": "Co-processor T1",
+        "item.rackmount.coprocessor_t2": "Co-processor T2",
+        "item.rackmount.coprocessor_t3": "Co-processor T3",
+        "tooltip.rackmount.memory_module": "Job memory: %s items",
+        "tooltip.rackmount.coprocessor": "Parallel jobs: %s",
+        "tooltip.rackmount.pattern.invalid": "Not a valid pattern",
+        "tooltip.rackmount.pattern.crafting": "Crafting (Assembler)",
+        "tooltip.rackmount.pattern.processing": "Processing: %s",
+        "tooltip.rackmount.pattern.inputs": "Inputs:",
+        "tooltip.rackmount.pattern.outputs": "Outputs:",
+        "gui.rackmount.pattern_priority": "Pattern priority",
+        "gui.rackmount.compute.memory": "Memory",
+        "gui.rackmount.compute.coprocessors": "Co-processors",
+        "gui.rackmount.compute.jobs": "Jobs: %s / %s",
+        "gui.rackmount.compute.memory_per_job": "Memory per job: %s items",
+        "gui.rackmount.terminal.jobs": "Jobs",
+        "gui.rackmount.terminal.job_count": "jobs",
+        "gui.rackmount.craft.short": "Craft",
+        "gui.rackmount.craft.hint": "Middle-click to craft",
+        "gui.rackmount.craft.title": "Craft %s",
+        "gui.rackmount.craft.amount": "Amount",
+        "gui.rackmount.craft.plan": "Plan",
+        "gui.rackmount.craft.start": "Start",
+        "gui.rackmount.craft.back": "Back",
+        "gui.rackmount.craft.planning": "Planning...",
+        "gui.rackmount.craft.take": "take %s",
+        "gui.rackmount.craft.make": "craft %s",
+        "gui.rackmount.craft.missing": "missing %s",
+        "gui.rackmount.craft.missing_machine": "No machine: %s",
+        "gui.rackmount.craft.assembler": "Assembler",
+        "gui.rackmount.craft.no_compute": "No Compute Rack free for %s items",
+        "gui.rackmount.craft.status.ok": "Ready",
+        "gui.rackmount.craft.status.missing": "Items or machines missing",
+        "gui.rackmount.craft.status.no_pattern": "No pattern makes this",
+        "gui.rackmount.craft.status.cycle": "Patterns form a loop",
+        "gui.rackmount.craft.status.too_deep": "Too many steps",
+        "gui.rackmount.craft.status.too_complex": "Too complex to plan",
+        "gui.rackmount.job.none": "No crafting jobs",
+        "gui.rackmount.job.status.running": "Running",
+        "gui.rackmount.job.status.waiting_machines": "Waiting for machines",
+        "gui.rackmount.job.status.waiting_compute": "Waiting for a Compute Rack",
+        "gui.rackmount.job.status.stuck": "Stuck",
+        "gui.rackmount.job.status.returning": "Returning items",
+        "gui.rackmount.machine.status.crafting": "Crafting (job)",
+        "gui.rackmount.pattern.crafting": "Crafting",
+        "gui.rackmount.pattern.processing": "Processing",
+        "gui.rackmount.pattern.clear": "Clear",
+        "gui.rackmount.pattern.encode": "Encode",
+        "gui.rackmount.pattern.choice": "Next output",
+        "gui.rackmount.pattern.no_type": "No machine types",
+        "message.rackmount.craft.started": "Crafting %s x %s",
+        "message.rackmount.craft.done": "Crafted %s x %s",
+        "message.rackmount.craft.cancelled": "Cancelled crafting %s x %s",
+        "message.rackmount.craft.no_compute": "No Compute Rack can take a job of %s items",
+        "message.rackmount.craft.changed": "Storage changed: the craft could not start",
         "gui.rackmount.interface.mode.tooltip": "Keep: fill the faced inventory up to the amount. Push all: send everything that fits. Right-click a filter to edit it.",
     }
     for c in COLORS:
@@ -613,7 +759,7 @@ def main() -> int:
     write_json(ASSETS / "lang" / "en_us.json", lang)
 
     # Loot tables: every block drops itself.
-    for name in ["controller", "switch_rack", "ups_rack", "load_bank_rack", "storage_rack", "terminal", "machine_rack", "interface_rack", "security_rack", "access_point_rack"] + CABLES:
+    for name in ALL_BLOCKS + CABLES:
         write_json(DATA / NS / "loot_table" / "blocks" / f"{name}.json", {
             "type": "minecraft:block",
             "pools": [{"rolls": 1, "bonus_rolls": 0,
@@ -622,7 +768,7 @@ def main() -> int:
             "random_sequence": f"{NS}:blocks/{name}"})
 
     write_json(DATA / "minecraft" / "tags" / "block" / "mineable" / "pickaxe.json",
-               {"replace": False, "values": [f"{NS}:{n}" for n in ["controller", "switch_rack", "ups_rack", "load_bank_rack", "storage_rack", "terminal", "machine_rack", "interface_rack", "security_rack", "access_point_rack"] + CABLES]})
+               {"replace": False, "values": [f"{NS}:{n}" for n in ALL_BLOCKS + CABLES]})
 
     # Built-in server types (DESIGN.md 7.2): the vanilla machines. Numbers are balance data, not code.
     server_types = {
@@ -631,6 +777,7 @@ def main() -> int:
         "smoker": ("minecraft:smoker", ["minecraft:smoking"], "cooking", "recipe", 15, 8, 1),
         "stonecutter": ("minecraft:stonecutter", ["minecraft:stonecutting"], "stonecutting", 20, 10, 4, 1),
         "smithing_table": ("minecraft:smithing_table", ["minecraft:smithing"], "smithing", 40, 20, 8, 2),
+        "assembler": ("minecraft:crafting_table", ["minecraft:crafting"], "crafting", 20, 10, 4, 3),
     }
     for name, (item, types, handler, ticks, energy, idle, tier) in server_types.items():
         write_json(DATA / NS / "rackmount" / "server_type" / f"{name}.json", {

@@ -61,6 +61,12 @@ public final class RackmountDataComponents {
                     b -> b.persistent(net.minecraft.core.GlobalPos.CODEC).networkSynchronized(
                             net.minecraft.core.GlobalPos.STREAM_CODEC));
 
+    /** Encoded Pattern: the recipe it describes (DESIGN.md §9.1). No items, only their description. */
+    public static final DeferredHolder<DataComponentType<?>, DataComponentType<dev.rackmount.crafting.EncodedPattern>> PATTERN =
+            COMPONENTS.registerComponentType("pattern",
+                    b -> b.persistent(dev.rackmount.crafting.EncodedPattern.CODEC)
+                            .networkSynchronized(dev.rackmount.crafting.EncodedPattern.STREAM_CODEC));
+
     private RackmountDataComponents() {
     }
 }

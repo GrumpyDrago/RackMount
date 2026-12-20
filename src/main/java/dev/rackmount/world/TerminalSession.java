@@ -5,6 +5,7 @@ import dev.rackmount.content.menu.TerminalMenu;
 import dev.rackmount.packet.TerminalContentsPayload;
 import dev.rackmount.storage.FluidKey;
 import dev.rackmount.storage.ItemKey;
+import java.util.Optional;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerPlayer;
@@ -28,6 +29,12 @@ public final class TerminalSession {
     boolean initialized;
     boolean closed;
     RackStatus status = RackStatus.OFFLINE;
+    /** Crafting (DESIGN.md §9.3): the latest request, and the plan the player may confirm. */
+    int requestCounter;
+    int planId;
+    dev.rackmount.core.crafting.CraftPlan<ItemKey, dev.rackmount.crafting.EncodedPattern> plan;
+    /** The craftables list this player has (version of the network's list). */
+    int craftablesSent = -1;
     /** Sees every contents packet sent to this player (tests); null normally. */
     private Consumer<TerminalContentsPayload> sentListener;
 
@@ -86,6 +93,30 @@ public final class TerminalSession {
     /** Pours the container on the cursor into the network. */
     public void pourCarried() {
         hub.pour(this);
+    }
+
+    /** The plan of the latest preview, until it is started (tests, diagnostics). */
+    public Optional<dev.rackmount.core.crafting.CraftPlan<ItemKey, dev.rackmount.crafting.EncodedPattern>> craftPlan() {
+        return Optional.ofNullable(plan);
+    }
+
+    public int craftPlanId() {
+        return planId;
+    }
+
+    /** Plans crafting {@code amount} of {@code key}; the preview comes back to this Terminal. */
+    public void requestCraft(ItemKey key, int amount) {
+        hub.requestCraft(this, key, amount);
+    }
+
+    /** Starts the job of preview {@code id}. */
+    public void startCraft(int id) {
+        hub.startCraft(this, id);
+    }
+
+    /** Cancels job {@code id}. */
+    public void cancelJob(long id) {
+        hub.cancelJob(this, id);
     }
 
     /** Test hook: {@code listener} receives every contents packet sent to this player from now on. */

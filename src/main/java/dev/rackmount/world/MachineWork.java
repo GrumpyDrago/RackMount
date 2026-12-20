@@ -56,6 +56,11 @@ final class MachineWork {
         boolean registered;
         long sentIdle = -1;
         boolean sentAutoSleep;
+        /** Lent to a crafting job (DESIGN.md §9.3): runs the job's batch instead of its own slots. */
+        CraftingWork.Lend lend;
+        /** Work versions of the current lend start here; versions up to lentUntil ran some lend. */
+        long lendFrom;
+        long lentUntil = -1;
     }
 
     private final NetworkManager.Running running;
@@ -82,8 +87,11 @@ final class MachineWork {
     }
 
     /** The rack's block is gone: forget it now (its group membership is removed by the caller). */
-    void removed(BlockPos pos, RuntimeService service) {
+    void removed(ServerLevel level, BlockPos pos, RuntimeService service) {
         Entry e = racks.remove(pos);
+        if (e != null && e.lend != null) {
+            running.crafting.lost(level, e.lend);
+        }
         if (e != null && e.registered) {
             service.post(running.host, n -> n.machines().remove(pos));
         }
@@ -137,6 +145,9 @@ final class MachineWork {
             var me = it.next();
             if (!present.contains(me.getKey())) {
                 BlockPos pos = me.getKey();
+                if (me.getValue().lend != null) {
+                    running.crafting.lost(level, me.getValue().lend);
+                }
                 if (me.getValue().registered) {
                     service.post(running.host, n -> n.machines().remove(pos));
                 }
@@ -196,6 +207,11 @@ final class MachineWork {
             e.sentIdle = idle;
             e.sentAutoSleep = autoSleep;
         }
+        if (e.lend != null) {
+            if (resolveLent(level, service, pos, e, rack)) {
+                return;
+            }
+        }
         MachineHandler.Operation op = null;
         int maxOps = 0;
         if (rack.server().isEmpty()) {
@@ -227,6 +243,84 @@ final class MachineWork {
         Machines.Work work = op == null ? null : new Machines.Work(e.version, op.token(), op.duration(), maxOps,
                 rack.draw(), activeDraw(rack));
         service.post(running.host, n -> n.machines().setWork(pos, work));
+    }
+
+    /**
+     * A lent rack runs its job's batch: as many crafts as the batch has left (at most a batch). Returns
+     * false if the lend ended (finished, or the rack can no longer run it): the rack then works on its
+     * own slots again.
+     */
+    private boolean resolveLent(ServerLevel level, RuntimeService service, BlockPos pos, Entry e, MachineRackBlockEntity rack) {
+        CraftingWork.Lend lend = e.lend;
+        boolean fits = rack.type().isPresent() && !group(pos).map(g -> badGroups.contains(g.id())).orElse(false);
+        long left = fits ? running.crafting.opsLeft(level, lend) : 0;
+        if (left <= 0) {
+            e.lend = null;
+            if (!fits) {
+                running.crafting.lost(level, lend);
+            }
+            return false;
+        }
+        int maxOps = (int) Math.min(left, RackmountConfig.MAX_OPS_PER_BATCH.get());
+        e.op = lend.op();
+        e.reason = MachineStatus.CRAFTING;
+        e.version++;
+        e.lentUntil = e.version; // a late completion of this work never counts for the rack's own slots
+        Machines.Work work = new Machines.Work(e.version, lend.op().token(), lend.op().duration(), maxOps,
+                rack.draw(), activeDraw(rack));
+        service.post(running.host, n -> n.machines().setWork(pos, work));
+        return true;
+    }
+
+    // ---- lending racks to crafting jobs ------------------------------------------------------------
+
+    /** What the rack at {@code pos} can run for patterns: its server type and its handler. */
+    Set<String> targetsAt(ServerLevel level, BlockPos pos) {
+        return rack(level, pos).flatMap(r -> r.type().flatMap(t -> r.typeId().map(id -> Set.of(
+                dev.rackmount.crafting.EncodedPattern.typeTarget(id),
+                dev.rackmount.crafting.EncodedPattern.handlerTarget(t.handler()))))).orElse(Set.of());
+    }
+
+    Optional<ServerType> serverTypeAt(ServerLevel level, BlockPos pos) {
+        return rack(level, pos).flatMap(MachineRackBlockEntity::type);
+    }
+
+    /**
+     * A powered Machine Rack that offers {@code target} and is idle: not lent, its own slots make no
+     * recipe, and its group (if any) is valid.
+     */
+    Optional<BlockPos> idleRack(ServerLevel level, String target, dev.rackmount.core.power.PowerSnapshot<BlockPos> power) {
+        for (Map.Entry<BlockPos, Entry> me : racks.entrySet()) {
+            Entry e = me.getValue();
+            BlockPos pos = me.getKey();
+            if (e.registered && e.lend == null && e.op == null && e.reason != MachineStatus.BAD_GROUP
+                    && !dirty.contains(pos) && power.isPowered(pos) && targetsAt(level, pos).contains(target)) {
+                return Optional.of(pos);
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** The rack runs the job's batch from the next tick. */
+    void lend(BlockPos pos, CraftingWork.Lend lend) {
+        Entry e = racks.get(pos);
+        if (e != null) {
+            e.lend = lend;
+            e.lendFrom = e.version + 1; // completions of earlier work never count for this batch
+            e.op = lend.op(); // not idle any more, even before it is resolved
+            dirty.add(pos);
+        }
+    }
+
+    /** The job was cancelled (it released its batches itself): its racks go back to their own slots. */
+    void dropLends(long jobId) {
+        racks.forEach((pos, e) -> {
+            if (e.lend != null && e.lend.jobId() == jobId) {
+                e.lend = null;
+                e.op = null;
+                dirty.add(pos);
+            }
+        });
     }
 
     private static long activeDraw(MachineRackBlockEntity rack) {
@@ -262,7 +356,15 @@ final class MachineWork {
 
     private void apply(ServerLevel level, Machines.Completion<BlockPos> c) {
         Entry e = racks.get(c.rack());
-        if (e == null || e.op == null || e.op.token() != c.token()) {
+        if (e != null && e.lend != null) {
+            if (c.version() >= e.lendFrom && e.lend.op().token() == c.token() && running.crafting.finished(level, e.lend, c.ops()) == 0) {
+                e.lend = null;
+                e.op = null;
+            }
+            dirty.add(c.rack());
+            return; // a lent rack's slots are not touched
+        }
+        if (e == null || e.op == null || e.op.token() != c.token() || c.version() <= e.lentUntil) {
             return; // the rack's recipe changed: the finished progress is dropped, never items
         }
         Workspace ws = new Workspace(level);
@@ -508,7 +610,7 @@ final class MachineWork {
             } else {
                 progress = (int) Math.round(v.progress() * 1000);
                 status = switch (v.status()) {
-                    case RUNNING -> MachineStatus.RUNNING;
+                    case RUNNING -> e.lend != null ? MachineStatus.CRAFTING : MachineStatus.RUNNING;
                     case SLEEPING -> MachineStatus.SLEEPING;
                     case WAKING -> MachineStatus.WAKING;
                     case NO_POWER -> MachineStatus.NO_POWER;

@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "status=offline": {
+      "model": "rackmount:block/compute_rack_offline"
+    },
+    "status=online": {
+      "model": "rackmount:block/compute_rack_online"
+    },
+    "status=no_power": {
+      "model": "rackmount:block/compute_rack_no_power"
+    },
+    "status=no_port": {
+      "model": "rackmount:block/compute_rack_no_port"
+    }
+  }
+}

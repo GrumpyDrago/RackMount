@@ -1,0 +1,7 @@
+{
+  "parent": "minecraft:block/cube_column",
+  "textures": {
+    "side": "rackmount:block/pattern_terminal_no_power",
+    "end": "rackmount:block/switch_rack_top"
+  }
+}

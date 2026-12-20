@@ -34,6 +34,9 @@ public final class RackmountClient {
         event.register(RackmountMenus.INTERFACE_RACK.get(), InterfaceRackScreen::new);
         event.register(RackmountMenus.SECURITY_RACK.get(), SecurityRackScreen::new);
         event.register(RackmountMenus.CONTROLLER.get(), ControllerScreen::new);
+        event.register(RackmountMenus.PATTERN_TERMINAL.get(), TerminalScreen::new);
+        event.register(RackmountMenus.PATTERN_RACK.get(), ModuleRackScreen::new);
+        event.register(RackmountMenus.COMPUTE_RACK.get(), ModuleRackScreen::new);
     }
 
     static int tint(NodeColor color) {

@@ -1,0 +1,11 @@
+{
+  "machine_item": "minecraft:crafting_table",
+  "recipe_types": [
+    "minecraft:crafting"
+  ],
+  "handler": "rackmount:crafting",
+  "ticks_per_operation": 20,
+  "energy_per_tick": 10,
+  "idle_energy_per_tick": 4,
+  "tier": 3
+}

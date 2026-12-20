@@ -32,6 +32,15 @@ public final class RackmountMenus {
     public static final Supplier<MenuType<dev.rackmount.content.menu.SecurityRackMenu>> SECURITY_RACK =
             MENUS.register("security_rack", () -> IMenuTypeExtension.create(dev.rackmount.content.menu.SecurityRackMenu::client));
 
+    public static final Supplier<MenuType<TerminalMenu>> PATTERN_TERMINAL =
+            MENUS.register("pattern_terminal", () -> IMenuTypeExtension.create(TerminalMenu::patternClient));
+
+    public static final Supplier<MenuType<dev.rackmount.content.menu.ModuleRackMenu>> PATTERN_RACK =
+            MENUS.register("pattern_rack", () -> IMenuTypeExtension.create(dev.rackmount.content.menu.ModuleRackMenu::patternClient));
+
+    public static final Supplier<MenuType<dev.rackmount.content.menu.ModuleRackMenu>> COMPUTE_RACK =
+            MENUS.register("compute_rack", () -> IMenuTypeExtension.create(dev.rackmount.content.menu.ModuleRackMenu::computeClient));
+
     private RackmountMenus() {
     }
 }

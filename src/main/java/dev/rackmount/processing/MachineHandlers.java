@@ -24,19 +24,22 @@ import net.minecraft.world.item.crafting.SmithingRecipeInput;
 import net.minecraft.world.item.crafting.StonecutterRecipe;
 
 /**
- * The built-in handlers (DESIGN.md §7.3). {@code rackmount:crafting} (the Assembler) needs patterns
- * and arrives with autocrafting (Phase 9).
+ * The built-in handlers (DESIGN.md §7.3). {@code rackmount:crafting} (the Assembler) runs crafting
+ * patterns for autocrafting jobs only (DESIGN.md §9.1): its input is a 3x3 grid, which a Machine
+ * Rack's own three input slots cannot hold.
  */
 public final class MachineHandlers {
 
     public static final ResourceLocation COOKING = id("cooking");
     public static final ResourceLocation STONECUTTING = id("stonecutting");
     public static final ResourceLocation SMITHING = id("smithing");
+    public static final ResourceLocation CRAFTING = id("crafting");
 
     private static final Map<ResourceLocation, MachineHandler> HANDLERS = Map.of(
             COOKING, new Cooking(),
             STONECUTTING, new Stonecutting(),
-            SMITHING, new Smithing());
+            SMITHING, new Smithing(),
+            CRAFTING, new Crafting());
 
     private MachineHandlers() {
     }
@@ -232,6 +235,61 @@ public final class MachineHandlers {
                 }
             }
             return Optional.empty();
+        }
+
+        @Override
+        public boolean hasRecipeTime() {
+            return false;
+        }
+    }
+
+    /**
+     * Crafting table recipes (the Assembler): inputs are a 3x3 grid (9 slots). Outputs are the result
+     * and the remainders (an empty bucket for a milk bucket).
+     */
+    static final class Crafting implements MachineHandler {
+
+        @Override
+        public Optional<Operation> resolve(ServerType type, List<ItemStack> inputs, Item selected, ServerLevel level) {
+            if (inputs.size() != 9 || inputs.stream().allMatch(ItemStack::isEmpty)) {
+                return Optional.empty();
+            }
+            List<ItemStack> grid = inputs.stream().map(s -> s.copyWithCount(Math.min(1, s.getCount()))).toList();
+            net.minecraft.world.item.crafting.CraftingInput input =
+                    net.minecraft.world.item.crafting.CraftingInput.of(3, 3, grid);
+            for (RecipeHolder<?> h : recipes(type, net.minecraft.world.item.crafting.CraftingRecipe.class, level)) {
+                net.minecraft.world.item.crafting.CraftingRecipe recipe =
+                        (net.minecraft.world.item.crafting.CraftingRecipe) h.value();
+                if (!recipe.matches(input, level)) {
+                    continue;
+                }
+                ItemStack result = recipe.assemble(input, level.registryAccess());
+                if (result.isEmpty()) {
+                    continue;
+                }
+                List<ItemStack> outputs = new ArrayList<>();
+                outputs.add(result);
+                for (ItemStack rest : recipe.getRemainingItems(input)) {
+                    if (!rest.isEmpty()) {
+                        outputs.add(rest);
+                    }
+                }
+                java.util.Map<ItemKey, Integer> counts = new java.util.LinkedHashMap<>();
+                for (ItemStack s : grid) {
+                    if (!s.isEmpty()) {
+                        counts.merge(ItemKey.of(s), 1, Integer::sum);
+                    }
+                }
+                List<Need> needs = new ArrayList<>();
+                counts.forEach((k, n) -> needs.add(new Need(k, n)));
+                return Optional.of(new Operation(token(h, needs), needs, outputs, MachineHandler.duration(type, 1)));
+            }
+            return Optional.empty();
+        }
+
+        @Override
+        public Optional<Integer> slotFor(ServerType type, ItemStack stack, Item selected, ServerLevel level) {
+            return Optional.empty(); // never fed by a Chain: it has no grid of its own
         }
 
         @Override

@@ -98,6 +98,8 @@ public final class NetworkManager {
         final MachineWork machines;
         /** Its Interface Racks: import buffers and exports (DESIGN.md §14.3). */
         final InterfaceWork interfaces = new InterfaceWork(this);
+        /** Its patterns and crafting jobs (DESIGN.md §9). */
+        final CraftingWork crafting = new CraftingWork(this);
 
         Running(BlockPos controller, NetworkKey key, NetworkHost<RackNetwork> host,
                 PowerLink<BlockPos> link, MachineLink<BlockPos> machineLink) {
@@ -138,6 +140,7 @@ public final class NetworkManager {
             if (service != null) {
                 m.running.values().forEach(r -> {
                     r.terminals.closeAll();
+                    r.crafting.stopped(level);
                     service.stopNetwork(r.host); // the level is unloading: leave its blocks alone
                 });
             }
@@ -206,6 +209,7 @@ public final class NetworkManager {
             r.terminals.tick(this, service, now);
             r.machines.tick(level, service, now);
             r.interfaces.tick(level, service, now);
+            r.crafting.tick(level, service, now);
             showPower(r);
         }
     }
@@ -292,6 +296,7 @@ public final class NetworkManager {
                 r.storage.dirty = true;
                 r.machines.topologyChanged = true;
                 r.interfaces.topologyChanged = true;
+                r.crafting.dirty = true;
             }
             r.statusDirty = true;
         }
@@ -303,6 +308,7 @@ public final class NetworkManager {
      */
     private void stop(RuntimeService service, Running r) {
         r.terminals.closeAll();
+        r.crafting.stopped(level);
         StorageMounts.showOffline(level, r.topology);
         MachineWork.showOffline(level, r.topology.positions(NodeKind.RACK));
         service.stopNetwork(r.host);
@@ -377,7 +383,7 @@ public final class NetworkManager {
         Running r = runningAt(pos);
         RuntimeService service = RuntimeService.current(level.getServer());
         if (r != null && service != null) {
-            r.machines.removed(pos.immutable(), service);
+            r.machines.removed(level, pos.immutable(), service);
         }
     }
 
@@ -648,6 +654,31 @@ public final class NetworkManager {
     }
 
     /** A Storage Rack's servers or storage priority changed: remount its network's storage next tick. */
+    /**
+     * Test hook (GameTests): stops the network at {@code controller} as a server stop does, then
+     * lets the next rebuild start it again from saved state.
+     */
+    public void restartNetwork(BlockPos controller) {
+        requireMainThread(level);
+        Running r = running.remove(controller);
+        RuntimeService service = RuntimeService.current(level.getServer());
+        if (r != null && service != null) {
+            r.terminals.closeAll();
+            r.crafting.stopped(level);
+            service.stopNetwork(r.host);
+        }
+        markDirty(controller);
+    }
+
+    /** A Pattern Rack's patterns or a Compute Rack's modules changed (DESIGN.md §9). */
+    public void markCraftingDirty(BlockPos pos) {
+        requireMainThread(level);
+        Running r = runningAt(pos);
+        if (r != null) {
+            r.crafting.dirty = true;
+        }
+    }
+
     public void markStorageDirty(BlockPos pos) {
         requireMainThread(level);
         Running r = runningAt(pos);
@@ -681,6 +712,7 @@ public final class NetworkManager {
             service.registry().removeNetwork(new NetworkKey(level.dimension(), pos.immutable()));
         }
         MachineGroups.get(level.getServer()).removeNetwork(new NetworkKey(level.dimension(), pos.immutable()));
+        CraftingJobs.get(level.getServer()).removeNetwork(new NetworkKey(level.dimension(), pos.immutable()), level);
         // A running network drops its record when it stops and finds the Controller gone.
     }
 

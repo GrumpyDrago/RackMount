@@ -72,6 +72,19 @@ public final class RackmountConfig {
     public static final ModConfigSpec.IntValue MACHINE_STATUS_TICKS;
     public static final ModConfigSpec.ConfigValue<java.util.List<? extends String>> SERVER_TYPE_ALLOW;
     public static final ModConfigSpec.ConfigValue<java.util.List<? extends String>> SERVER_TYPE_DENY;
+    public static final ModConfigSpec.LongValue PATTERN_RACK_IDLE;
+    public static final ModConfigSpec.IntValue PATTERN_RACK_PORTS;
+    public static final ModConfigSpec.LongValue COMPUTE_RACK_IDLE;
+    public static final ModConfigSpec.LongValue COMPUTE_JOB_DRAW;
+    public static final ModConfigSpec.IntValue COMPUTE_RACK_PORTS;
+    public static final ModConfigSpec.LongValue[] MEMORY_CAPACITY = new ModConfigSpec.LongValue[3];
+    public static final ModConfigSpec.IntValue[] COPROCESSOR_JOBS = new ModConfigSpec.IntValue[3];
+    public static final ModConfigSpec.IntValue MAX_PLAN_DEPTH;
+    public static final ModConfigSpec.IntValue PLAN_TIME_MILLIS;
+    public static final ModConfigSpec.IntValue PLANNER_THREADS;
+    public static final ModConfigSpec.IntValue MAX_CRAFT_REQUEST;
+    public static final ModConfigSpec.IntValue JOB_SYNC_TICKS;
+    public static final ModConfigSpec.IntValue JOB_RETURN_RETRY_TICKS;
 
     static {
         ModConfigSpec.Builder b = new ModConfigSpec.Builder();
@@ -246,6 +259,52 @@ public final class RackmountConfig {
                         o -> o instanceof String);
         b.pop();
 
+        b.comment("Autocrafting (DESIGN.md section 9)").push("crafting");
+        PATTERN_RACK_IDLE = b
+                .comment("Draw of a Pattern Rack.")
+                .defineInRange("patternRackIdle", 4L, 0L, 1_000_000L);
+        PATTERN_RACK_PORTS = b
+                .comment("Ports a Pattern Rack uses.")
+                .defineInRange("patternRackPorts", 1, 0, 1_000);
+        COMPUTE_RACK_IDLE = b
+                .comment("Idle draw of a Compute Rack.")
+                .defineInRange("computeRackIdle", 16L, 0L, 1_000_000L);
+        COMPUTE_JOB_DRAW = b
+                .comment("Extra draw of a Compute Rack per crafting job it runs.")
+                .defineInRange("computeJobDraw", 32L, 0L, 1_000_000L);
+        COMPUTE_RACK_PORTS = b
+                .comment("Ports a Compute Rack uses.")
+                .defineInRange("computeRackPorts", 2, 0, 1_000);
+        long[] memory = {1_000L, 4_000L, 16_000L};
+        int[] jobs = {1, 2, 4};
+        for (int i = 0; i < 3; i++) {
+            int tier = i + 1;
+            MEMORY_CAPACITY[i] = b.comment("Items in flight per job a Memory Module T" + tier + " allows (a job's items: what it takes",
+                            "from storage plus what it makes; a Compute Rack's modules add up).")
+                    .defineInRange("memoryT" + tier, memory[i], 1L, Long.MAX_VALUE / 16);
+            COPROCESSOR_JOBS[i] = b.comment("Parallel jobs a Co-processor T" + tier + " runs (a Compute Rack's modules add up).")
+                    .defineInRange("coprocessorT" + tier, jobs[i], 1, 1_000);
+        }
+        MAX_PLAN_DEPTH = b
+                .comment("Most patterns nested inside each other in one plan.")
+                .defineInRange("maxPlanDepth", 32, 1, 1_000);
+        PLAN_TIME_MILLIS = b
+                .comment("Time a plan may take before it is reported as too complex (ms).")
+                .defineInRange("planTimeMillis", 50, 1, 60_000);
+        PLANNER_THREADS = b
+                .comment("Threads that plan crafting requests.")
+                .defineInRange("plannerThreads", 1, 1, 16);
+        MAX_CRAFT_REQUEST = b
+                .comment("Most items one crafting request may ask for.")
+                .defineInRange("maxCraftRequest", 1_000_000, 1, Integer.MAX_VALUE);
+        JOB_SYNC_TICKS = b
+                .comment("Ticks between job list updates sent to open Terminals.")
+                .defineInRange("jobSyncTicks", 20, 1, 1_200);
+        JOB_RETURN_RETRY_TICKS = b
+                .comment("Ticks between tries to return a finished or cancelled job's items when storage was full.")
+                .defineInRange("jobReturnRetryTicks", 40, 1, 12_000);
+        b.pop();
+
         b.comment("Security and wireless access (DESIGN.md section 10)").push("security");
         OPS_BYPASS_SECURITY = b
                 .comment("Server operators (permission level 2+) have every permission on every network.")
@@ -294,6 +353,16 @@ public final class RackmountConfig {
             case 3 -> BATTERY_T3.get();
             default -> throw new IllegalArgumentException("no battery tier " + tier);
         };
+    }
+
+    /** Memory of a Memory Module of {@code tier} (1-3). */
+    public static long memoryCapacity(int tier) {
+        return MEMORY_CAPACITY[tier - 1].get();
+    }
+
+    /** Parallel jobs of a Co-processor of {@code tier} (1-3). */
+    public static int coprocessorJobs(int tier) {
+        return COPROCESSOR_JOBS[tier - 1].get();
     }
 
     /** Debounce settings, keeping the maximum delay at least as long as the debounce. */

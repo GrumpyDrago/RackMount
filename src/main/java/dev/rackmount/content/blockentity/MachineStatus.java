@@ -16,7 +16,9 @@ public enum MachineStatus {
     /** A recipe, but the outputs have no room. */
     OUTPUT_FULL,
     /** In a group that is not valid (mixed types, cycle, too large): stopped until fixed. */
-    BAD_GROUP;
+    BAD_GROUP,
+    /** Lent to a crafting job: running its batch (DESIGN.md §9.3). */
+    CRAFTING;
 
     public String key() {
         return name().toLowerCase(java.util.Locale.ROOT);

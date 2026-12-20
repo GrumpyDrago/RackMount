@@ -26,7 +26,8 @@ public final class RackmountBlockEntities {
             () -> BlockEntityType.Builder.of(StorageRackBlockEntity::new, RackmountBlocks.STORAGE_RACK.get()).build(null));
 
     public static final Supplier<BlockEntityType<TerminalBlockEntity>> TERMINAL = TYPES.register("terminal",
-            () -> BlockEntityType.Builder.of(TerminalBlockEntity::new, RackmountBlocks.TERMINAL.get()).build(null));
+            () -> BlockEntityType.Builder.of(TerminalBlockEntity::new, RackmountBlocks.TERMINAL.get(),
+                    RackmountBlocks.PATTERN_TERMINAL.get()).build(null));
 
     public static final Supplier<BlockEntityType<dev.rackmount.content.blockentity.MachineRackBlockEntity>> MACHINE_RACK =
             TYPES.register("machine_rack", () -> BlockEntityType.Builder.of(
@@ -43,6 +44,14 @@ public final class RackmountBlockEntities {
     public static final Supplier<BlockEntityType<dev.rackmount.content.blockentity.AccessPointRackBlockEntity>> ACCESS_POINT_RACK =
             TYPES.register("access_point_rack", () -> BlockEntityType.Builder.of(
                     dev.rackmount.content.blockentity.AccessPointRackBlockEntity::new, RackmountBlocks.ACCESS_POINT_RACK.get()).build(null));
+
+    public static final Supplier<BlockEntityType<dev.rackmount.content.blockentity.PatternRackBlockEntity>> PATTERN_RACK =
+            TYPES.register("pattern_rack", () -> BlockEntityType.Builder.of(
+                    dev.rackmount.content.blockentity.PatternRackBlockEntity::new, RackmountBlocks.PATTERN_RACK.get()).build(null));
+
+    public static final Supplier<BlockEntityType<dev.rackmount.content.blockentity.ComputeRackBlockEntity>> COMPUTE_RACK =
+            TYPES.register("compute_rack", () -> BlockEntityType.Builder.of(
+                    dev.rackmount.content.blockentity.ComputeRackBlockEntity::new, RackmountBlocks.COMPUTE_RACK.get()).build(null));
 
     private RackmountBlockEntities() {
     }

@@ -9,6 +9,7 @@ import dev.rackmount.core.storage.NetworkStorage;
 import dev.rackmount.core.storage.Reservation;
 import dev.rackmount.core.storage.StorageTransaction;
 import dev.rackmount.core.storage.StorageView;
+import dev.rackmount.packet.CraftingPayloads;
 import dev.rackmount.packet.TerminalContentsPayload;
 import dev.rackmount.storage.FluidKey;
 import dev.rackmount.storage.ItemKey;
@@ -134,7 +135,15 @@ final class TerminalHub {
             for (TerminalSession s : sessions) {
                 if (!s.initialized) {
                     sendFull(s);
+                    sendJobs(s, lastJobs);
                 }
+            }
+        }
+        for (TerminalSession s : sessions) {
+            if (s.menu != null && s.craftablesSent != running.crafting.craftablesVersion()) {
+                s.craftablesSent = running.crafting.craftablesVersion();
+                sendCrafting(s, new CraftingPayloads.Craftables(s.menu.containerId,
+                        List.copyOf(running.crafting.craftables())));
             }
         }
         if (queryInFlight) {
@@ -210,6 +219,70 @@ final class TerminalHub {
             i = itemEnd;
             f = fluidEnd;
             first = false;
+        }
+    }
+
+    // ---- crafting (DESIGN.md §9.3) --------------------------------------------------------------
+
+    private List<CraftingWork.JobView> lastJobs = List.of();
+
+    /** Crafting packets go only to connections that have the channel (a mod client always has). */
+    private static void sendCrafting(TerminalSession s, net.minecraft.network.protocol.common.custom.CustomPacketPayload payload) {
+        if (s.player.connection.hasChannel(payload)) {
+            PacketDistributor.sendToPlayer(s.player, payload);
+        }
+    }
+
+    void sendJobs(List<CraftingWork.JobView> jobs) {
+        lastJobs = List.copyOf(jobs);
+        for (TerminalSession s : sessions) {
+            if (s.initialized) {
+                sendJobs(s, lastJobs);
+            }
+        }
+    }
+
+    private static void sendJobs(TerminalSession s, List<CraftingWork.JobView> jobs) {
+        if (s.menu == null) {
+            return;
+        }
+        List<CraftingPayloads.Job> list = new ArrayList<>();
+        for (CraftingWork.JobView j : jobs) {
+            list.add(new CraftingPayloads.Job(j.id(), j.target(), j.amount(), j.done(), j.total(), j.status().ordinal(),
+                    j.requester() == null ? "" : j.requester()));
+        }
+        sendCrafting(s, new CraftingPayloads.Jobs(s.menu.containerId, list));
+    }
+
+    void sendPreview(TerminalSession s, int id, dev.rackmount.core.crafting.CraftPlan<ItemKey, dev.rackmount.crafting.EncodedPattern> plan,
+                     boolean compute) {
+        if (s.menu == null || s.closed) {
+            return;
+        }
+        List<CraftingPayloads.Row> rows = new ArrayList<>();
+        for (ItemKey k : plan.keys()) {
+            rows.add(new CraftingPayloads.Row(k, plan.fromStorage().getOrDefault(k, 0L), plan.produced().getOrDefault(k, 0L),
+                    plan.missing().getOrDefault(k, 0L)));
+        }
+        sendCrafting(s, new CraftingPayloads.Preview(s.menu.containerId, id, plan.target(),
+                plan.amount(), plan.status().ordinal(), compute, plan.jobSize(), rows, List.copyOf(plan.missingTargets())));
+    }
+
+    void requestCraft(TerminalSession s, ItemKey key, int amount) {
+        if (usable(s)) {
+            running.crafting.request(s, key, amount);
+        }
+    }
+
+    void startCraft(TerminalSession s, int id) {
+        if (usable(s)) {
+            running.crafting.start(s, id);
+        }
+    }
+
+    void cancelJob(TerminalSession s, long id) {
+        if (usable(s)) {
+            running.crafting.cancel(s, id);
         }
     }
 

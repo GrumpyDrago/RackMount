@@ -24,8 +24,12 @@ import net.minecraft.world.phys.BlockHitResult;
 /** Player access to the network's storage (DESIGN.md §3.1). Right-click opens it. Does not tick. */
 public final class TerminalBlock extends Block implements EntityBlock, NetworkBlock {
 
-    public TerminalBlock(Properties properties) {
+    /** A Pattern Terminal: the Terminal screen plus pattern encoding (DESIGN.md §9.1). */
+    private final boolean patterns;
+
+    public TerminalBlock(boolean patterns, Properties properties) {
         super(properties);
+        this.patterns = patterns;
         registerDefaultState(stateDefinition.any().setValue(RackStatus.PROPERTY, RackStatus.OFFLINE));
     }
 
@@ -69,11 +73,12 @@ public final class TerminalBlock extends Block implements EntityBlock, NetworkBl
     /** Opens the Terminal screen for a session (block or wireless). */
     public static Optional<TerminalSession> openMenu(ServerPlayer player, ServerLevel level, BlockPos pos, TerminalSession s) {
         Optional<TerminalSession> session = Optional.of(s);
+        boolean patterns = level.getBlockState(pos).getBlock() instanceof TerminalBlock t && t.patterns && !s.isWireless();
         var opened = player.openMenu(new SimpleMenuProvider((id, inventory, p) -> {
-            TerminalMenu menu = new TerminalMenu(id, inventory, level, pos, s);
+            TerminalMenu menu = new TerminalMenu(id, inventory, level, pos, s, patterns);
             s.attach(menu);
             return menu;
-        }, Component.translatable("block.rackmount.terminal")), pos);
+        }, Component.translatable(patterns ? "block.rackmount.pattern_terminal" : "block.rackmount.terminal")), pos);
         if (opened.isEmpty()) {
             s.close();
             return Optional.empty();

@@ -15,7 +15,7 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
  */
 public final class RackmountPackets {
 
-    private static final String VERSION = "3";
+    private static final String VERSION = "4";
 
     private RackmountPackets() {
     }
@@ -41,6 +41,46 @@ public final class RackmountPackets {
             }
         });
         registerMachines(registrar);
+        registerCrafting(registrar);
+    }
+
+    private static void registerCrafting(PayloadRegistrar registrar) {
+        registrar.playToClient(CraftingPayloads.Craftables.TYPE, CraftingPayloads.Craftables.STREAM_CODEC, (payload, context) -> {
+            TerminalMenu menu = openTerminal(context.player(), payload.containerId());
+            if (menu != null) {
+                menu.applyCraftables(payload);
+            }
+        });
+        registrar.playToClient(CraftingPayloads.Preview.TYPE, CraftingPayloads.Preview.STREAM_CODEC, (payload, context) -> {
+            TerminalMenu menu = openTerminal(context.player(), payload.containerId());
+            if (menu != null) {
+                menu.applyPreview(payload);
+            }
+        });
+        registrar.playToClient(CraftingPayloads.Jobs.TYPE, CraftingPayloads.Jobs.STREAM_CODEC, (payload, context) -> {
+            TerminalMenu menu = openTerminal(context.player(), payload.containerId());
+            if (menu != null) {
+                menu.applyJobs(payload);
+            }
+        });
+        registrar.playToServer(CraftingPayloads.Request.TYPE, CraftingPayloads.Request.STREAM_CODEC, (payload, context) -> {
+            TerminalMenu menu = openTerminal(context.player(), payload.containerId());
+            if (menu != null && menu.session() != null) {
+                menu.session().requestCraft(payload.key(), payload.amount());
+            }
+        });
+        registrar.playToServer(CraftingPayloads.Start.TYPE, CraftingPayloads.Start.STREAM_CODEC, (payload, context) -> {
+            TerminalMenu menu = openTerminal(context.player(), payload.containerId());
+            if (menu != null && menu.session() != null) {
+                menu.session().startCraft(payload.id());
+            }
+        });
+        registrar.playToServer(CraftingPayloads.Cancel.TYPE, CraftingPayloads.Cancel.STREAM_CODEC, (payload, context) -> {
+            TerminalMenu menu = openTerminal(context.player(), payload.containerId());
+            if (menu != null && menu.session() != null) {
+                menu.session().cancelJob(payload.id());
+            }
+        });
     }
 
     private static void registerMachines(PayloadRegistrar registrar) {
