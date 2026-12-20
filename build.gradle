@@ -70,6 +70,8 @@ neoForge {
         gameTestServer {
             type = 'gameTestServer'
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+            // The GameTest server does not wait between ticks: keep the network threads in step.
+            systemProperty 'rackmount.gametest.pace', 'true'
         }
         data {
             data()

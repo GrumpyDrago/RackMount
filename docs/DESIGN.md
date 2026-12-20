@@ -73,7 +73,7 @@ A digital storage, processing and autocrafting mod built around **server racks**
 | Storage Rack | 1 | 8 Storage Server slots | Item / fluid / chemical storage. Right-click opens its screen: the 8 slots (state shown per slot: empty, offline, mounted, waiting, ID conflict) and its storage priority (§8.4). The slots are not exposed to hoppers or pipes. Breaking it drops the servers; their contents stay in the registry (§8.2). |
 | Pattern Rack | 1 | up to 9 Patterns | Makes patterns available for autocrafting. |
 | Compute Rack | 2 | Memory + Co-processor modules | Runs crafting jobs. |
-| Interface Rack | 1 | — | Item/fluid exchange with adjacent external inventories (§9). |
+| Interface Rack | 1 | 9-slot import buffer, 1 fluid buffer, 9 export slots | Item/fluid exchange with the world (§14.3). Faces the block it is placed against (like a hopper): exports go only there; imports come from any side. Screen: import buffer (items can be taken out), buffered fluid, export slots (click with an item to set a filter; a filled container filters its fluid), per slot Keep N / Push all and Item / Fluid. Breaking it drops its buffer. |
 | Security Rack | 0 | up to 18 Access Cards | Access control (§10). Max one per network. |
 | Terminal | 1 | — | Player access to storage + crafting requests. Items and Fluids tabs, search (`@mod` filters by mod), sort by count or name (§14.4). Items: click takes a stack, right-click half, shift-click into the inventory; clicking with an item inserts it (right-click: one); shift-clicking an inventory slot inserts it. Fluids: click a fluid with an empty container to fill it; click with a filled container to pour it in. Works only while the Terminal itself is powered. |
 | Pattern Terminal | 1 | — | Terminal + pattern encoding. |
@@ -326,6 +326,9 @@ Storage Racks have a **storage priority** (−99..99, default 0, set in the rack
 | Memory Module T1–T3 | 1k / 4k / 16k items in flight |
 | Co-processor T1–T3 | 1 / 2 / 4 parallel jobs |
 | Interface export interval | 10 ticks, backoff to 100 when idle |
+| Interface Rack idle / ports | 8 FE/t / 1 |
+| Interface fluid buffer | 16,000 mB |
+| Interface export per slot | 64 items (at most a stack) / 4,000 mB |
 | Terminal sync rate | every 5 ticks (4 Hz) |
 | Max network blocks | 32,768 (includes cables) |
 | Rebuild debounce / max delay | 2 / 20 ticks |
@@ -405,8 +408,9 @@ rackmount/
 - **Planner** threads read immutable snapshots only.
 
 ### 14.3 Interface Rack I/O (the only world-facing logistics)
-- **Import:** the Interface exposes `IItemHandler` / `IFluidHandler`. Inserts go into a small **main-thread buffer** (fixed size) so the capability can answer synchronously without asking the network thread; buffer contents are sent as a command. Items still in the buffer at save time are saved with the Interface Rack and re-sent on load; if the rack is broken, they drop as items. They are never discarded.
-- **Export:** network emits `WorldEffect`s; main thread inserts into the adjacent inventory; any remainder is returned via command (rollback). Interval + idle backoff per §11.
+- **Import:** the Interface exposes `IItemHandler` (9 slots, insert only) and `IFluidHandler` (one fluid at a time, `fluidBufferMb`, fill only) on every side. Inserts go into a small **main-thread buffer** so the capability can answer synchronously without asking the network thread. While the rack is online its buffer is taken out whole and sent to the network (a transfer, §8.3 "up to"); what storage does not take comes back to the buffer, past its size if need be (an overflow list; the item handler refuses inserts until it is empty). An import that stores nothing backs off like an idle export. Items still in the buffer at save time are saved with the Interface Rack and re-sent on load; if the rack is broken, they drop as items; buffered fluid goes back to the network if it runs, otherwise it is lost (logged). They are never discarded otherwise.
+- **Export:** 9 export slots, each an item or fluid filter with an amount and a mode: **Keep N** (fill the faced inventory up to N of that item/fluid) or **Push all** (send everything that fits). Every export interval the main thread works out per slot how much the faced inventory should get and can take (simulated; at most `exportItems` / `exportMb` per slot), the network takes that out of storage, and the main thread inserts it. Whatever the target refuses by then goes back to storage (rollback); what storage cannot take back goes into the rack's buffer. Interval + idle backoff per §11.
+- **In transit:** a transfer's items are out of the buffer (or storage) before it is sent and are put somewhere by whichever of its callbacks runs (done or network stopped), so they are never in two places. A crash between taking them out and the callback loses at most that transfer, never duplicates it.
 
 ### 14.4 Client sync
 - Terminals receive full list on open, then **deltas** at 4 Hz, generated from network snapshots and sent by the main thread.
@@ -443,6 +447,7 @@ Each phase ends with its acceptance criteria passing. Don't start the next phase
 
 ### 16.2 Game tests (NeoForge GameTest)
 - One structure per acceptance criterion in §15.
+- The GameTest server does not wait between ticks, so the main thread would run far ahead of the network threads and they would drop catch-up ticks (§7.4), making rates measured in game ticks flaky. The `gameTestServer` run sets `rackmount.gametest.pace`: after each tick's (measured) work the main thread waits up to 20 ms for the network threads' queues to empty, as a normal 50 ms tick would. Never set outside tests.
 
 ### 16.3 Benchmark (spark)
 - Scenario A: 32 Mekanism machines + AE2 (or Refined Storage) with buses, processing ore continuously.
@@ -526,6 +531,9 @@ Read docs/DESIGN.md before making changes. It is the source of truth.
 | 2026-12-20 | Phase 6: Machine Racks work on their own 3 input / 4 output slots (filled by players now, by the Interface Rack and autocrafting later), not on network storage. Operations are timed on the network thread and applied atomically on the main thread on slot copies; recipes are looked up only on the main thread. |
 | 2026-12-20 | Phase 6: Parallel members share input and output slots; Chain edges deliver into downstream input slots, leftovers go to the member's own outputs. Groups are saved per Controller and edited in a Controller screen or with the Network Tool's Link mode (the tool now has Settings and Link modes). |
 | 2026-12-20 | Phase 6: Machine Servers come from the creative tab only (one per loaded type) until progression adds recipes. Crafting/Assembler handler moved to Phase 9. Cooking gives no XP. Machine progress is not saved. Built-in vanilla types live in the `rackmount` namespace. |
+| 2026-12-20 | Phase 7: Interface Rack faces one side for exports (like a hopper) and imports from all sides; items and fluids. Export slots are Keep N or Push all per slot. It does not feed Machine Racks yet (autocrafting, Phase 9). |
+| 2026-12-20 | Phase 7: imports and exports use transfers (items out of their source before sending); export remainders roll back to storage, and what storage refuses goes to the rack's buffer (overflow allowed). Buffered fluid of a broken rack goes to the network if it runs, otherwise it is lost (logged). |
+| 2026-12-20 | GameTest runs pace the main thread to the network threads (test-only system property), because the GameTest server does not wait between ticks. |
 
 ---
 

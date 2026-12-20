@@ -15,7 +15,7 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
  */
 public final class RackmountPackets {
 
-    private static final String VERSION = "2";
+    private static final String VERSION = "3";
 
     private RackmountPackets() {
     }
@@ -54,6 +54,13 @@ public final class RackmountPackets {
             if (context.player() instanceof ServerPlayer player && player.containerMenu instanceof ControllerMenu menu
                     && menu.containerId == payload.containerId()) {
                 menu.edit(player, payload);
+            }
+        });
+        registrar.playToServer(InterfaceStockPayload.TYPE, InterfaceStockPayload.STREAM_CODEC, (payload, context) -> {
+            if (context.player() instanceof ServerPlayer player
+                    && player.containerMenu instanceof dev.rackmount.content.menu.InterfaceRackMenu menu
+                    && menu.containerId == payload.containerId()) {
+                menu.edit(payload);
             }
         });
         registrar.playToClient(ServerTypesPayload.TYPE, ServerTypesPayload.STREAM_CODEC,

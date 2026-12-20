@@ -87,7 +87,13 @@ public final class NetworkEvents {
             manager.tick(service);
         }
         service.endOfTick(start);
+        if (PACE_TESTS) {
+            service.paceForTests(20);
+        }
     }
+
+    /** Set only in the gameTestServer run (build.gradle); see {@link RuntimeService#paceForTests}. */
+    private static final boolean PACE_TESTS = Boolean.getBoolean("rackmount.gametest.pace");
 
     private static void onLevelUnload(LevelEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel level) {

@@ -26,6 +26,9 @@ public final class RackmountMenus {
     public static final Supplier<MenuType<dev.rackmount.content.menu.ControllerMenu>> CONTROLLER =
             MENUS.register("controller", () -> IMenuTypeExtension.create(dev.rackmount.content.menu.ControllerMenu::client));
 
+    public static final Supplier<MenuType<dev.rackmount.content.menu.InterfaceRackMenu>> INTERFACE_RACK =
+            MENUS.register("interface_rack", () -> IMenuTypeExtension.create(dev.rackmount.content.menu.InterfaceRackMenu::client));
+
     private RackmountMenus() {
     }
 }

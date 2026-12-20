@@ -154,7 +154,7 @@ public final class StorageGameTests {
      * Repeats a network query until its answer passes: a GameTest step re-runs every tick, so each
      * failed answer starts a new query instead of waiting on a stale one.
      */
-    private static final class Probe<T> {
+    static final class Probe<T> {
         private CompletableFuture<T> pending;
         private T last;
 

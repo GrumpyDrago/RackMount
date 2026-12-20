@@ -46,6 +46,7 @@ public final class RackmountItems {
     public static final DeferredItem<BlockItem> STORAGE_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.STORAGE_RACK);
     public static final DeferredItem<BlockItem> TERMINAL = ITEMS.registerSimpleBlockItem(RackmountBlocks.TERMINAL);
     public static final DeferredItem<BlockItem> MACHINE_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.MACHINE_RACK);
+    public static final DeferredItem<BlockItem> INTERFACE_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.INTERFACE_RACK);
     /** One item for every machine; the {@code server_type} component says which (DESIGN.md §7.1). */
     public static final DeferredItem<MachineServerItem> MACHINE_SERVER = ITEMS.registerItem("machine_server",
             MachineServerItem::new, new Item.Properties().stacksTo(1));
@@ -86,6 +87,7 @@ public final class RackmountItems {
                         output.accept(TERMINAL.get());
                         STORAGE_SERVERS.forEach(item -> output.accept(item.get()));
                         output.accept(MACHINE_RACK.get());
+                        output.accept(INTERFACE_RACK.get());
                         // One Machine Server per loaded type (no recipes yet, DESIGN.md §13).
                         ServerTypes.client().keySet().forEach(type ->
                                 output.accept(MachineServerItem.of(MACHINE_SERVER.get(), type)));

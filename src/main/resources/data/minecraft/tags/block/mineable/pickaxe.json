@@ -8,6 +8,7 @@
     "rackmount:storage_rack",
     "rackmount:terminal",
     "rackmount:machine_rack",
+    "rackmount:interface_rack",
     "rackmount:cable",
     "rackmount:white_cable",
     "rackmount:orange_cable",

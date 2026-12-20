@@ -242,6 +242,19 @@ public final class RuntimeService {
             }
         })));
     }
+    /**
+     * GameTest runs only (system property {@code rackmount.gametest.pace}): the GameTest server does
+     * not wait between ticks, so without this the main thread runs far ahead of the network threads
+     * and they drop catch-up ticks (DESIGN.md §7.4, §16.2). Called after the tick's measured work,
+     * so it never shows in {@link #mainThreadNanos()}. Waits at most {@code maxMillis}.
+     */
+    void paceForTests(long maxMillis) {
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxMillis);
+        while (runtime.queuedTasks() > 0 && System.nanoTime() < deadline) {
+            java.util.concurrent.locks.LockSupport.parkNanos(20_000);
+        }
+    }
+
     /** On the network's thread, as it stops: hand back its storage and report its energy. */
     private void returnEverything(RackNetwork s) {
         returnAllUnits(s);

@@ -164,6 +164,31 @@ def machine_rack_front(light):
     return px
 
 
+def interface_rack_side(light):
+    px = casing()
+    for y in range(3, 12):
+        for x in range(3, 13):
+            px[y][x] = (26, 28, 32)
+    for y in range(5, 10, 2):
+        for x in range(5, 11):
+            px[y][x] = (60, 180, 170)
+    for x in range(11, 14):
+        px[13][x] = light
+    return px
+
+
+def interface_rack_front():
+    """The faced side: a port the exports come out of."""
+    px = casing()
+    for y in range(2, 14):
+        for x in range(2, 14):
+            px[y][x] = (60, 180, 170) if y in (2, 13) or x in (2, 13) else (18, 20, 24)
+    for y in range(6, 10):
+        for x in range(6, 10):
+            px[y][x] = (60, 180, 170)
+    return px
+
+
 def machine_server_item():
     px = item_canvas()
     for y in range(2, 14):
@@ -264,6 +289,8 @@ def main() -> int:
         write_png(tex / f"storage_rack_{status}.png", storage_rack_front(light))
         write_png(tex / f"terminal_{status}.png", terminal_front(light))
         write_png(tex / f"machine_rack_{status}.png", machine_rack_front(light))
+        write_png(tex / f"interface_rack_{status}.png", interface_rack_side(light))
+    write_png(tex / "interface_rack_front.png", interface_rack_front())
     write_png(tex / "ups_rack_front.png", ups_front())
     item_tex = ASSETS / "textures" / "item"
     for tier, color in BATTERY_COLORS.items():
@@ -302,6 +329,19 @@ def main() -> int:
         write_json(ASSETS / "blockstates" / f"{rack}.json",
                    {"variants": {f"status={s}": {"model": f"{NS}:block/{rack}_{s}"} for s in RACK_STATUSES}})
         write_json(models / "item" / f"{rack}.json", {"parent": f"{NS}:block/{rack}_online"})
+
+    # Interface Rack: faces the block it exports to (6 directions) and shows its status on the sides.
+    for status in RACK_STATUSES:
+        write_json(models / "block" / f"interface_rack_{status}.json", {
+            "parent": "minecraft:block/orientable",
+            "textures": {"front": f"{NS}:block/interface_rack_front", "side": f"{NS}:block/interface_rack_{status}",
+                         "top": f"{NS}:block/interface_rack_{status}"}})
+    write_json(ASSETS / "blockstates" / "interface_rack.json", {"variants": {
+        f"facing={f},status={st}": ({"model": f"{NS}:block/interface_rack_{st}"} | rot)
+        for f, rot in (("north", {}), ("east", {"y": 90}), ("south", {"y": 180}), ("west", {"y": 270}),
+                       ("up", {"x": 270}), ("down", {"x": 90}))
+        for st in RACK_STATUSES}})
+    write_json(models / "item" / "interface_rack.json", {"parent": f"{NS}:block/interface_rack_online"})
 
     # UPS Rack.
     write_json(models / "block" / "ups_rack.json", {
@@ -455,6 +495,17 @@ def main() -> int:
         "gui.rackmount.controller.chain": "Chain",
         "gui.rackmount.controller.delete": "Delete",
         "gui.rackmount.controller.ungrouped": "Not in a group:",
+        # Phase 7: Interface Rack.
+        "block.rackmount.interface_rack": "Interface Rack",
+        "gui.rackmount.interface.import": "Import",
+        "gui.rackmount.interface.export": "Export (click with an item)",
+        "gui.rackmount.interface.fluid_buffer": "%s mB %s",
+        "gui.rackmount.interface.keep": "Keep",
+        "gui.rackmount.interface.push_all": "Push all",
+        "gui.rackmount.interface.item": "Item",
+        "gui.rackmount.interface.fluid": "Fluid",
+        "gui.rackmount.interface.amount": "Amount",
+        "gui.rackmount.interface.mode.tooltip": "Keep: fill the faced inventory up to the amount. Push all: send everything that fits. Right-click a filter to edit it.",
     }
     for c in COLORS:
         lang[f"block.rackmount.{c}_cable"] = f"{title(c)} Network Cable"
@@ -464,7 +515,7 @@ def main() -> int:
     write_json(ASSETS / "lang" / "en_us.json", lang)
 
     # Loot tables: every block drops itself.
-    for name in ["controller", "switch_rack", "ups_rack", "load_bank_rack", "storage_rack", "terminal", "machine_rack"] + CABLES:
+    for name in ["controller", "switch_rack", "ups_rack", "load_bank_rack", "storage_rack", "terminal", "machine_rack", "interface_rack"] + CABLES:
         write_json(DATA / NS / "loot_table" / "blocks" / f"{name}.json", {
             "type": "minecraft:block",
             "pools": [{"rolls": 1, "bonus_rolls": 0,
@@ -473,7 +524,7 @@ def main() -> int:
             "random_sequence": f"{NS}:blocks/{name}"})
 
     write_json(DATA / "minecraft" / "tags" / "block" / "mineable" / "pickaxe.json",
-               {"replace": False, "values": [f"{NS}:{n}" for n in ["controller", "switch_rack", "ups_rack", "load_bank_rack", "storage_rack", "terminal", "machine_rack"] + CABLES]})
+               {"replace": False, "values": [f"{NS}:{n}" for n in ["controller", "switch_rack", "ups_rack", "load_bank_rack", "storage_rack", "terminal", "machine_rack", "interface_rack"] + CABLES]})
 
     # Built-in server types (DESIGN.md 7.2): the vanilla machines. Numbers are balance data, not code.
     server_types = {

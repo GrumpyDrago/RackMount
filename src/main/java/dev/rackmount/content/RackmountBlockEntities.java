@@ -32,6 +32,10 @@ public final class RackmountBlockEntities {
             TYPES.register("machine_rack", () -> BlockEntityType.Builder.of(
                     dev.rackmount.content.blockentity.MachineRackBlockEntity::new, RackmountBlocks.MACHINE_RACK.get()).build(null));
 
+    public static final Supplier<BlockEntityType<dev.rackmount.content.blockentity.InterfaceRackBlockEntity>> INTERFACE_RACK =
+            TYPES.register("interface_rack", () -> BlockEntityType.Builder.of(
+                    dev.rackmount.content.blockentity.InterfaceRackBlockEntity::new, RackmountBlocks.INTERFACE_RACK.get()).build(null));
+
     private RackmountBlockEntities() {
     }
 }

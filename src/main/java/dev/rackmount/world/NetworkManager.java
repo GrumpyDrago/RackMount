@@ -21,6 +21,8 @@ import dev.rackmount.core.processing.MachineLink;
 import dev.rackmount.core.processing.Machines;
 import dev.rackmount.core.runtime.NetworkHost;
 
+import com.mojang.logging.LogUtils;
+import dev.rackmount.storage.FluidKey;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -41,6 +43,7 @@ import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
+import org.slf4j.Logger;
 
 /**
  * The networks of one level (DESIGN.md §4). Main thread only: every entry point checks it
@@ -57,6 +60,7 @@ public final class NetworkManager {
     public record RebuildRecord(long gameTime, BlockPos origin, int size, Topology.Status status) {
     }
 
+    private static final Logger LOGGER = LogUtils.getLogger();
     private static final int LOG_SIZE = 256;
     private static final Map<ServerLevel, NetworkManager> MANAGERS = new IdentityHashMap<>();
 
@@ -87,6 +91,8 @@ public final class NetworkManager {
         final MachineLink<BlockPos> machineLink;
         /** Its Machine Racks: recipes, applying operations, groups (DESIGN.md §7). */
         final MachineWork machines;
+        /** Its Interface Racks: import buffers and exports (DESIGN.md §14.3). */
+        final InterfaceWork interfaces = new InterfaceWork(this);
 
         Running(BlockPos controller, NetworkKey key, NetworkHost<RackNetwork> host,
                 PowerLink<BlockPos> link, MachineLink<BlockPos> machineLink) {
@@ -192,6 +198,7 @@ public final class NetworkManager {
             r.storage.tick(level, service);
             r.terminals.tick(service, now);
             r.machines.tick(level, service, now);
+            r.interfaces.tick(level, service, now);
             showPower(r);
         }
     }
@@ -272,6 +279,7 @@ public final class NetworkManager {
                 r.powerDirty = true;
                 r.storage.dirty = true;
                 r.machines.topologyChanged = true;
+                r.interfaces.topologyChanged = true;
             }
             r.statusDirty = true;
         }
@@ -359,6 +367,47 @@ public final class NetworkManager {
         if (r != null && service != null) {
             r.machines.removed(pos.immutable(), service);
         }
+    }
+
+    /** An Interface Rack's export settings changed. */
+    public void interfaceChanged(BlockPos pos) {
+        requireMainThread(level);
+        Running r = runningAt(pos);
+        if (r != null) {
+            r.interfaces.changed(pos.immutable());
+        }
+    }
+
+    /**
+     * An Interface Rack was broken (its items already dropped): its buffered fluid goes back to the
+     * network if it runs; fluid cannot be dropped, so otherwise it is logged as lost.
+     */
+    public void interfaceRemoved(BlockPos pos, Map<FluidKey, Long> fluids) {
+        requireMainThread(level);
+        if (fluids.isEmpty()) {
+            return;
+        }
+        Running r = runningAt(pos);
+        RuntimeService service = RuntimeService.current(level.getServer());
+        if (r == null || service == null) {
+            fluids.forEach((k, v) -> LOGGER.warn("Interface Rack at {} broken outside a running network: {} mB of {} lost",
+                    pos, v, k));
+            return;
+        }
+        BlockPos at = pos.immutable();
+        Map<FluidKey, Long> copy = Map.copyOf(fluids);
+        service.transfer(r.host, n -> {
+            Map<FluidKey, Long> left = new HashMap<>();
+            copy.forEach((k, v) -> left.put(k, v - n.accessibleFluids().map(st -> StorageOps.insertUpTo(st, k, v)).orElse(0L)));
+            return left;
+        }, left -> InterfaceWork.toBuffer(level, at, Map.of(), left), () -> InterfaceWork.toBuffer(level, at, Map.of(), copy));
+    }
+
+    /** Interface imports and exports in transit on the network at {@code controller} (tests). */
+    public Optional<Integer> interfaceTransfers(BlockPos controller) {
+        requireMainThread(level);
+        Running r = running.get(controller);
+        return r == null ? Optional.empty() : Optional.of(r.interfaces.busy());
     }
 
     /** The key (Controller) of the network at {@code pos}, if it has exactly one Controller. */

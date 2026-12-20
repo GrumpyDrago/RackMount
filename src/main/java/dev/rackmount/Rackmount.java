@@ -49,5 +49,10 @@ public final class Rackmount {
         event.registerBlock(Capabilities.EnergyStorage.BLOCK,
                 (level, pos, state, blockEntity, side) -> ControllerEnergy.of(level, pos),
                 RackmountBlocks.CONTROLLER.get());
+        // Interface Rack: import from any side (DESIGN.md §14.3).
+        event.registerBlockEntity(Capabilities.ItemHandler.BLOCK, RackmountBlockEntities.INTERFACE_RACK.get(),
+                (rack, side) -> rack.itemHandler());
+        event.registerBlockEntity(Capabilities.FluidHandler.BLOCK, RackmountBlockEntities.INTERFACE_RACK.get(),
+                (rack, side) -> rack.fluidHandler());
     }
 }

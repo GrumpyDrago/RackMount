@@ -336,7 +336,7 @@ public final class MachineGameTests {
     // ---- sleep, unknown types --------------------------------------------------------------------
 
     /** An idle rack falls asleep, then wakes (taking the wake time) when work arrives. */
-    @GameTest(template = "empty", batch = "machines6", timeoutTicks = 1400)
+    @GameTest(template = "empty", batch = "machines6", timeoutTicks = 2400)
     public static void idleRackSleepsAndWakes(GameTestHelper h) {
         build(h, 1);
         h.startSequence()

@@ -46,6 +46,13 @@ public final class RackmountConfig {
     public static final ModConfigSpec.IntValue TERMINAL_SYNC_TICKS;
 
     public static final ModConfigSpec.IntValue MACHINE_RACK_PORTS;
+    public static final ModConfigSpec.IntValue INTERFACE_RACK_PORTS;
+    public static final ModConfigSpec.LongValue INTERFACE_RACK_IDLE;
+    public static final ModConfigSpec.IntValue INTERFACE_FLUID_BUFFER_MB;
+    public static final ModConfigSpec.IntValue INTERFACE_EXPORT_TICKS;
+    public static final ModConfigSpec.IntValue INTERFACE_IDLE_BACKOFF_TICKS;
+    public static final ModConfigSpec.IntValue INTERFACE_EXPORT_ITEMS;
+    public static final ModConfigSpec.IntValue INTERFACE_EXPORT_MB;
     public static final ModConfigSpec.LongValue MACHINE_RACK_IDLE;
     public static final ModConfigSpec.LongValue GROUP_OVERHEAD;
     public static final ModConfigSpec.IntValue MAX_GROUP_SIZE;
@@ -114,6 +121,9 @@ public final class RackmountConfig {
         MACHINE_RACK_PORTS = b
                 .comment("Ports a Machine Rack uses.")
                 .defineInRange("machineRackPorts", 1, 0, 1_000);
+        INTERFACE_RACK_PORTS = b
+                .comment("Ports an Interface Rack uses.")
+                .defineInRange("interfaceRackPorts", 1, 0, 1_000);
         b.pop();
 
         b.comment("Power in FE (DESIGN.md section 6). Draws are per tick.").push("power");
@@ -147,6 +157,9 @@ public final class RackmountConfig {
         MACHINE_RACK_IDLE = b
                 .comment("Idle draw of a Machine Rack whose server type sets none, or that has no (known) server.")
                 .defineInRange("machineRackIdle", 8L, 0L, 1_000_000L);
+        INTERFACE_RACK_IDLE = b
+                .comment("Draw of an Interface Rack.")
+                .defineInRange("interfaceRackIdle", 8L, 0L, 1_000_000L);
         GROUP_OVERHEAD = b
                 .comment("Extra idle draw of each Machine Rack in a group beyond the first.")
                 .defineInRange("groupOverheadPerMember", 2L, 0L, 1_000_000L);
@@ -212,6 +225,24 @@ public final class RackmountConfig {
                 .comment("Server types (namespace:name) that never load.")
                 .defineListAllowEmpty("serverTypeDeny", java.util.List.of(), () -> "minecraft:furnace",
                         o -> o instanceof String);
+        b.pop();
+
+        b.comment("Interface Racks (DESIGN.md section 14.3)").push("interfaces");
+        INTERFACE_FLUID_BUFFER_MB = b
+                .comment("Fluid an Interface Rack's import buffer takes before refusing more (mB).")
+                .defineInRange("fluidBufferMb", 16_000, 1, 1_000_000);
+        INTERFACE_EXPORT_TICKS = b
+                .comment("Ticks between exports while an Interface Rack is moving things.")
+                .defineInRange("exportTicks", 10, 1, 1_200);
+        INTERFACE_IDLE_BACKOFF_TICKS = b
+                .comment("Longest wait between exports: the wait doubles up to this while nothing moves.")
+                .defineInRange("idleBackoffTicks", 100, 1, 12_000);
+        INTERFACE_EXPORT_ITEMS = b
+                .comment("Most items one export slot moves per export (at most one stack).")
+                .defineInRange("exportItems", 64, 1, 64);
+        INTERFACE_EXPORT_MB = b
+                .comment("Most fluid one export slot moves per export (mB).")
+                .defineInRange("exportMb", 4_000, 1, 1_000_000);
         b.pop();
 
         SPEC = b.build();
