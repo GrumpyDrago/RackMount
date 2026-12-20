@@ -86,6 +86,10 @@ public final class TerminalSession {
     }
 
     /** Fills the container on the cursor with {@code key}. */
+    public void fillChemical(dev.rackmount.storage.ChemicalKey key) {
+        hub.fillChemical(this, key);
+    }
+
     public void fill(FluidKey key) {
         hub.fill(this, key);
     }

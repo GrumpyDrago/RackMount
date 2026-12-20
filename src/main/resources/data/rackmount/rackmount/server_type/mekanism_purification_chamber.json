@@ -1,0 +1,14 @@
+{
+  "required_mods": [
+    "mekanism"
+  ],
+  "machine_item": "mekanism:purification_chamber",
+  "recipe_types": [
+    "mekanism:purifying"
+  ],
+  "handler": "rackmount:mekanism/item_chemical_to_item",
+  "ticks_per_operation": 200,
+  "energy_per_tick": 100,
+  "idle_energy_per_tick": 40,
+  "tier": 3
+}

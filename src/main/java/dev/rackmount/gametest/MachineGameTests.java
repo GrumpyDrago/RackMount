@@ -200,6 +200,25 @@ public final class MachineGameTests {
                 .thenSucceed();
     }
 
+    /** A Machine Rack's chemical tank (DESIGN.md §12) is saved with the rack, Mekanism or not. */
+    @GameTest(template = "empty", batch = "machines6")
+    public static void chemicalTankIsSaved(GameTestHelper h) {
+        h.setBlock(rackPos(1), RackmountBlocks.MACHINE_RACK.get()); // no network: nothing touches the tank
+        MachineRackBlockEntity rack = rack(h, 1);
+        dev.rackmount.storage.ChemicalKey gas = dev.rackmount.storage.ChemicalKey.of("rackmount:test_gas");
+        rack.setTank(gas, 4_321);
+        var registries = h.getLevel().registryAccess();
+        var loaded = net.minecraft.world.level.block.entity.BlockEntity.loadStatic(rack.getBlockPos(), rack.getBlockState(),
+                rack.saveWithFullMetadata(registries), registries);
+        if (!(loaded instanceof MachineRackBlockEntity copy)) {
+            throw new GameTestAssertException("did not load");
+        }
+        h.assertTrue(copy.tankKey().equals(Optional.of(gas)) && copy.tankAmount() == 4_321,
+                "tank " + copy.tankKey() + " " + copy.tankAmount());
+        h.assertTrue(copy.takeTank().equals(java.util.Map.of(gas, 4_321L)) && copy.tankAmount() == 0, "takeTank");
+        h.succeed();
+    }
+
     // ---- acceptance: Chain -----------------------------------------------------------------------
 
     /** Furnace → two stonecutters: the stone is shared round-robin and cut into bricks. */

@@ -95,6 +95,7 @@ public final class TerminalMenu extends AbstractContainerMenu {
     // Client side: what the server sent.
     private final StorageView<ItemKey> items = new StorageView<>();
     private final StorageView<FluidKey> fluids = new StorageView<>();
+    private final StorageView<dev.rackmount.storage.ChemicalKey> chemicals = new StorageView<>();
     private int contentsVersion;
     private Set<ItemKey> craftables = Set.of();
     private CraftingPayloads.Preview preview;
@@ -274,6 +275,7 @@ public final class TerminalMenu extends AbstractContainerMenu {
         if (payload.reset()) {
             items.clear();
             fluids.clear();
+            chemicals.clear();
         }
         Map<ItemKey, Long> itemDelta = new HashMap<>();
         payload.items().forEach(e -> itemDelta.put(e.getKey(), e.getValue()));
@@ -281,6 +283,9 @@ public final class TerminalMenu extends AbstractContainerMenu {
         payload.fluids().forEach(e -> fluidDelta.put(e.getKey(), e.getValue()));
         items.apply(itemDelta);
         fluids.apply(fluidDelta);
+        Map<dev.rackmount.storage.ChemicalKey, Long> chemicalDelta = new HashMap<>();
+        payload.chemicals().forEach(e -> chemicalDelta.put(e.getKey(), e.getValue()));
+        chemicals.apply(chemicalDelta);
         contentsVersion++;
     }
 
@@ -290,6 +295,10 @@ public final class TerminalMenu extends AbstractContainerMenu {
 
     public Map<FluidKey, Long> fluids() {
         return fluids.asMap();
+    }
+
+    public Map<dev.rackmount.storage.ChemicalKey, Long> chemicals() {
+        return chemicals.asMap();
     }
 
     /** Changes whenever the contents change (the screen re-sorts then). */

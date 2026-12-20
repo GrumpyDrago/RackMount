@@ -5,6 +5,8 @@ import dev.rackmount.config.RackmountConfig;
 import dev.rackmount.content.block.RackStatus;
 import dev.rackmount.content.blockentity.InterfaceRackBlockEntity;
 import dev.rackmount.core.network.NodeKind;
+import dev.rackmount.storage.ChemicalBridge;
+import dev.rackmount.storage.ChemicalKey;
 import dev.rackmount.storage.FluidKey;
 import dev.rackmount.storage.ItemKey;
 import java.util.ArrayList;
@@ -41,6 +43,10 @@ import org.slf4j.Logger;
  * buffer, so nothing is lost or doubled (CLAUDE.md rule 5).</li>
  * </ul>
  *
+ * <p>Chemicals (Mekanism, DESIGN.md §12) take the same paths as fluids, through {@link ChemicalBridge}.
+ * <ul>
+ * </ul>
+ *
  * <p>Everything in transit is in exactly one place: removed from the buffer (or storage) before it
  * is sent, and put somewhere by whichever transfer callback runs ({@link RuntimeService#transfer}).
  */
@@ -61,8 +67,8 @@ public final class InterfaceWork {
         int importInterval = -1;
     }
 
-    /** One export slot's share of an export: an item or a fluid, and how much. */
-    private record Plan(ItemKey item, FluidKey fluid, long amount) {
+    /** One export slot's share of an export: an item, a fluid or a chemical, and how much. */
+    private record Plan(ItemKey item, FluidKey fluid, ChemicalKey chemical, long amount) {
     }
 
     private final NetworkManager.Running running;
@@ -132,41 +138,16 @@ public final class InterfaceWork {
         for (ItemStack s : rack.takeItems()) {
             items.merge(ItemKey.of(s), (long) s.getCount(), Long::sum);
         }
-        Map<FluidKey, Long> fluids = rack.takeFluids();
+        Transit in = new Transit(items, rack.takeFluids(), rack.takeChemicals());
         st.importing = true;
-        List<ItemKey> itemKeys = List.copyOf(items.keySet());
-        List<FluidKey> fluidKeys = List.copyOf(fluids.keySet());
-        service.transfer(running.host, n -> {
-            long[] stored = new long[itemKeys.size() + fluidKeys.size()];
-            for (int i = 0; i < itemKeys.size(); i++) {
-                ItemKey k = itemKeys.get(i);
-                stored[i] = n.accessibleItems().map(s -> StorageOps.insertUpTo(s, k, items.get(k))).orElse(0L);
-            }
-            for (int i = 0; i < fluidKeys.size(); i++) {
-                FluidKey k = fluidKeys.get(i);
-                stored[itemKeys.size() + i] = n.accessibleFluids().map(s -> StorageOps.insertUpTo(s, k, fluids.get(k))).orElse(0L);
-            }
-            return stored;
-        }, stored -> {
+        service.transfer(running.host, in::storeInto, left -> {
             st.importing = false;
-            long any = 0;
-            for (long v : stored) {
-                any += v;
-            }
-            backOffImport(st, level.getGameTime(), any > 0);
-            Map<ItemKey, Long> backItems = new LinkedHashMap<>();
-            Map<FluidKey, Long> backFluids = new LinkedHashMap<>();
-            for (int i = 0; i < itemKeys.size(); i++) {
-                backItems.put(itemKeys.get(i), items.get(itemKeys.get(i)) - stored[i]);
-            }
-            for (int i = 0; i < fluidKeys.size(); i++) {
-                backFluids.put(fluidKeys.get(i), fluids.get(fluidKeys.get(i)) - stored[itemKeys.size() + i]);
-            }
-            toBuffer(level, pos, backItems, backFluids);
+            backOffImport(st, level.getGameTime(), left.total() < in.total());
+            toBuffer(level, pos, left);
         }, () -> {
             st.importing = false;
             backOffImport(st, level.getGameTime(), false);
-            toBuffer(level, pos, items, fluids);
+            toBuffer(level, pos, in);
         });
     }
 
@@ -194,6 +175,7 @@ public final class InterfaceWork {
         }
         IItemHandler items = level.getCapability(Capabilities.ItemHandler.BLOCK, target, face.getOpposite());
         IFluidHandler fluids = level.getCapability(Capabilities.FluidHandler.BLOCK, target, face.getOpposite());
+        ChemicalBridge.Handler chemicals = null;
         List<Plan> plans = new ArrayList<>();
         for (int i = 0; i < InterfaceRackBlockEntity.STOCK_SLOTS; i++) {
             InterfaceRackBlockEntity.Stock s = rack.stock(i);
@@ -208,7 +190,7 @@ public final class InterfaceWork {
                     want -= left.getCount();
                 }
                 if (want > 0) {
-                    plans.add(new Plan(key, null, want));
+                    plans.add(new Plan(key, null, null, want));
                 }
             });
             s.fluidKey().ifPresent(key -> {
@@ -221,9 +203,26 @@ public final class InterfaceWork {
                     want = fluids.fill(key.toStack((int) want), IFluidHandler.FluidAction.SIMULATE);
                 }
                 if (want > 0) {
-                    plans.add(new Plan(null, key, want));
+                    plans.add(new Plan(null, key, null, want));
                 }
             });
+            if (s.chemicalKey().isPresent()) {
+                if (chemicals == null) {
+                    chemicals = ChemicalBridge.get().block(level, target, face.getOpposite()).orElse(null);
+                    if (chemicals == null) {
+                        continue;
+                    }
+                }
+                ChemicalKey key = s.chemicalKey().get();
+                long max = RackmountConfig.INTERFACE_EXPORT_MB.get();
+                long want = s.pushAll() ? max : Math.min(max, s.amount() - chemicals.amount(key));
+                if (want > 0) {
+                    want = chemicals.insert(key, want, true);
+                }
+                if (want > 0) {
+                    plans.add(new Plan(null, null, key, want));
+                }
+            }
         }
         if (plans.isEmpty()) {
             schedule(st, now, false);
@@ -234,9 +233,13 @@ public final class InterfaceWork {
             long[] got = new long[plans.size()];
             for (int i = 0; i < plans.size(); i++) {
                 Plan p = plans.get(i);
-                got[i] = p.item() != null
-                        ? n.accessibleItems().map(s -> StorageOps.extractUpTo(s, p.item(), p.amount())).orElse(0L)
-                        : n.accessibleFluids().map(s -> StorageOps.extractUpTo(s, p.fluid(), p.amount())).orElse(0L);
+                if (p.item() != null) {
+                    got[i] = n.accessibleItems().map(s -> StorageOps.extractUpTo(s, p.item(), p.amount())).orElse(0L);
+                } else if (p.fluid() != null) {
+                    got[i] = n.accessibleFluids().map(s -> StorageOps.extractUpTo(s, p.fluid(), p.amount())).orElse(0L);
+                } else {
+                    got[i] = n.accessibleChemicals().map(s -> StorageOps.extractUpTo(s, p.chemical(), p.amount())).orElse(0L);
+                }
             }
             return got;
         }, got -> {
@@ -259,8 +262,11 @@ public final class InterfaceWork {
         boolean loaded = level.isLoaded(target);
         IItemHandler items = loaded ? level.getCapability(Capabilities.ItemHandler.BLOCK, target, face.getOpposite()) : null;
         IFluidHandler fluids = loaded ? level.getCapability(Capabilities.FluidHandler.BLOCK, target, face.getOpposite()) : null;
+        ChemicalBridge.Handler chemicals = !loaded || plans.stream().allMatch(p -> p.chemical() == null) ? null
+                : ChemicalBridge.get().block(level, target, face.getOpposite()).orElse(null);
         Map<ItemKey, Long> backItems = new LinkedHashMap<>();
         Map<FluidKey, Long> backFluids = new LinkedHashMap<>();
+        Map<ChemicalKey, Long> backChemicals = new LinkedHashMap<>();
         long moved = 0;
         for (int i = 0; i < plans.size(); i++) {
             Plan p = plans.get(i);
@@ -275,16 +281,23 @@ public final class InterfaceWork {
                 if (!left.isEmpty()) {
                     backItems.merge(p.item(), (long) left.getCount(), Long::sum);
                 }
-            } else {
+            } else if (p.fluid() != null) {
                 int filled = fluids == null ? 0 : fluids.fill(p.fluid().toStack((int) n), IFluidHandler.FluidAction.EXECUTE);
                 moved += filled;
                 if (filled < n) {
                     backFluids.merge(p.fluid(), n - filled, Long::sum);
                 }
+            } else {
+                long put = chemicals == null ? 0 : Math.max(0, Math.min(n, chemicals.insert(p.chemical(), n, false)));
+                moved += put;
+                if (put < n) {
+                    backChemicals.merge(p.chemical(), n - put, Long::sum);
+                }
             }
         }
-        if (!backItems.isEmpty() || !backFluids.isEmpty()) {
-            toStorage(level, service, pos, backItems, backFluids);
+        Transit back = new Transit(backItems, backFluids, backChemicals);
+        if (!back.isEmpty()) {
+            toStorage(level, service, pos, back);
         }
         schedule(st, level.getGameTime(), moved > 0);
     }
@@ -321,42 +334,18 @@ public final class InterfaceWork {
     // ---- returns -------------------------------------------------------------------------------------
 
     /** Exported things the target refused: back into storage, else into the rack's buffer. */
-    private void toStorage(ServerLevel level, RuntimeService service, BlockPos pos,
-                           Map<ItemKey, Long> items, Map<FluidKey, Long> fluids) {
-        List<ItemKey> itemKeys = List.copyOf(items.keySet());
-        List<FluidKey> fluidKeys = List.copyOf(fluids.keySet());
-        service.transfer(running.host, n -> {
-            long[] stored = new long[itemKeys.size() + fluidKeys.size()];
-            for (int i = 0; i < itemKeys.size(); i++) {
-                ItemKey k = itemKeys.get(i);
-                stored[i] = n.accessibleItems().map(s -> StorageOps.insertUpTo(s, k, items.get(k))).orElse(0L);
-            }
-            for (int i = 0; i < fluidKeys.size(); i++) {
-                FluidKey k = fluidKeys.get(i);
-                stored[itemKeys.size() + i] = n.accessibleFluids().map(s -> StorageOps.insertUpTo(s, k, fluids.get(k))).orElse(0L);
-            }
-            return stored;
-        }, stored -> {
-            Map<ItemKey, Long> leftItems = new LinkedHashMap<>();
-            Map<FluidKey, Long> leftFluids = new LinkedHashMap<>();
-            for (int i = 0; i < itemKeys.size(); i++) {
-                leftItems.put(itemKeys.get(i), items.get(itemKeys.get(i)) - stored[i]);
-            }
-            for (int i = 0; i < fluidKeys.size(); i++) {
-                leftFluids.put(fluidKeys.get(i), fluids.get(fluidKeys.get(i)) - stored[itemKeys.size() + i]);
-            }
-            toBuffer(level, pos, leftItems, leftFluids);
-        }, () -> toBuffer(level, pos, items, fluids));
+    private void toStorage(ServerLevel level, RuntimeService service, BlockPos pos, Transit back) {
+        service.transfer(running.host, back::storeInto, left -> toBuffer(level, pos, left), () -> toBuffer(level, pos, back));
     }
 
     /**
      * Into the rack's buffer (past its size if need be), or dropped where it stood if the rack is
-     * gone. Fluid without a rack cannot be dropped: it is logged as lost.
+     * gone. Fluids and chemicals without a rack cannot be dropped: they are logged as lost.
      */
-    static void toBuffer(ServerLevel level, BlockPos pos, Map<ItemKey, Long> items, Map<FluidKey, Long> fluids) {
+    static void toBuffer(ServerLevel level, BlockPos pos, Transit t) {
         InterfaceRackBlockEntity rack = level.isLoaded(pos) && level.getBlockEntity(pos) instanceof InterfaceRackBlockEntity r
                 ? r : null;
-        items.forEach((key, count) -> {
+        t.items().forEach((key, count) -> {
             long left = count;
             int max = key.toStack(1).getMaxStackSize();
             while (left > 0) {
@@ -370,14 +359,18 @@ public final class InterfaceWork {
                 left -= n;
             }
         });
-        fluids.forEach((key, amount) -> {
-            if (amount <= 0) {
-                return;
-            }
+        t.fluids().forEach((key, amount) -> {
             if (rack != null) {
                 rack.giveBackFluid(key, amount);
             } else {
                 LOGGER.warn("Interface Rack at {} is gone: {} mB of {} could not be put anywhere", pos, amount, key);
+            }
+        });
+        t.chemicals().forEach((key, amount) -> {
+            if (rack != null) {
+                rack.giveBackChemical(key, amount);
+            } else {
+                LOGGER.warn("Interface Rack at {} is gone: {} mB of chemical {} could not be put anywhere", pos, amount, key);
             }
         });
     }

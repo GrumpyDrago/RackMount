@@ -69,6 +69,14 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
         int ay = topPos + 40;
         g.fill(ax, ay, ax + 24, ay + 6, 0xFF8B8B8B);
         g.fill(ax, ay, ax + Math.round(24 * menu.progress()), ay + 6, statusColor(menu.status()));
+        // Chemical tank (Mekanism machines): a gauge under the arrow, tinted like the chemical.
+        menu.tankChemical().ifPresent(k -> {
+            int tx = leftPos + 66;
+            int ty = topPos + 50;
+            int tint = dev.rackmount.storage.ChemicalBridge.get().tint(k) | 0xFF000000;
+            g.fill(tx, ty, tx + 24, ty + 4, 0xFF555555);
+            g.fill(tx, ty, tx + Math.max(1, Math.round(24 * menu.tankFill())), ty + 4, tint);
+        });
         // Chosen output (stonecutter).
         Panels.slot(g, leftPos + 145, topPos + 25);
         Item selected = menu.selected();
@@ -95,13 +103,19 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         super.render(g, mouseX, mouseY, partialTick);
         renderTooltip(g, mouseX, mouseY);
+        if (menu.tankChemical().isPresent() && mouseX >= leftPos + 64 && mouseX < leftPos + 92
+                && mouseY >= topPos + 48 && mouseY < topPos + 56) {
+            g.renderTooltip(font, Component.translatable("gui.rackmount.machine.tank",
+                    dev.rackmount.storage.ChemicalBridge.get().name(menu.tankChemical().get()),
+                    String.format("%,d", menu.tankAmount())), mouseX, mouseY);
+        }
     }
 
     private static int statusColor(MachineStatus status) {
         return switch (status) {
             case RUNNING, CRAFTING -> 0xFF2E9E4F;
             case IDLE, SLEEPING, WAKING -> 0xFF4A6FA5;
-            case NO_POWER, OFFLINE -> 0xFF8A6D1F;
+            case NO_POWER, OFFLINE, NO_CHEMICAL -> 0xFF8A6D1F;
             default -> 0xFFB03030;
         };
     }

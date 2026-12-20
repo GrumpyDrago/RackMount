@@ -321,6 +321,8 @@ public final class InterfaceGameTests {
             rack.giveBack(new ItemStack(Items.STONE, 64)); // more than the buffer: overflow
         }
         rack.fluidHandler().fill(new FluidStack(Fluids.WATER, 1234), IFluidHandler.FluidAction.EXECUTE);
+        dev.rackmount.storage.ChemicalKey gas = dev.rackmount.storage.ChemicalKey.of("rackmount:test_gas");
+        h.assertTrue(rack.insertChemical(gas, 321, false) == 321, "chemical buffer refused");
         rack.setStock(3, new Stock(new ItemStack(Items.IRON_INGOT), 42, true, false));
         rack.setStock(4, new Stock(new ItemStack(Items.LAVA_BUCKET), 500, false, true));
         var registries = h.getLevel().registryAccess();
@@ -335,6 +337,8 @@ public final class InterfaceGameTests {
         long cobble = items.stream().filter(s -> s.is(Items.COBBLESTONE)).mapToInt(ItemStack::getCount).sum();
         h.assertTrue(diamonds == 7 && stone == 640 && cobble == 64, "buffer " + diamonds + "/" + stone + "/" + cobble);
         h.assertTrue(copy.bufferedFluidAmount() == 1234, "fluid " + copy.bufferedFluidAmount());
+        h.assertTrue(copy.bufferedChemical().equals(java.util.Optional.of(gas)) && copy.bufferedChemicalAmount() == 321,
+                "chemical " + copy.bufferedChemical() + " " + copy.bufferedChemicalAmount());
         Stock s3 = copy.stock(3);
         Stock s4 = copy.stock(4);
         h.assertTrue(s3.filter().is(Items.IRON_INGOT) && s3.amount() == 42 && s3.pushAll() && !s3.fluid(), "stock 3 " + s3);

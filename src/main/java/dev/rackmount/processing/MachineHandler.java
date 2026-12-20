@@ -1,9 +1,11 @@
 package dev.rackmount.processing;
 
 import dev.rackmount.data.ServerType;
+import dev.rackmount.storage.ChemicalKey;
 import dev.rackmount.storage.ItemKey;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -19,6 +21,35 @@ public interface MachineHandler {
     record Need(ItemKey key, int count) {
     }
 
+    /** The chemical one operation takes from the rack's tank (mB, DESIGN.md §12). */
+    record ChemicalNeed(ChemicalKey key, long amount) {
+        public ChemicalNeed {
+            amount = Math.max(1, amount);
+        }
+    }
+
+    /** An output given only with probability {@code chance} (0..1) per operation, like a byproduct. */
+    record Chance(ItemStack stack, double chance) {
+        public Chance {
+            stack = stack.copy();
+            chance = Math.max(0, Math.min(1, chance));
+        }
+    }
+
+    /**
+     * What a handler may know about chemicals when it picks a recipe.
+     *
+     * @param inTank  the chemical in the rack's tank, or null: recipes using it come first
+     * @param missing chemicals the network did not have lately: recipes using them come last
+     */
+    record Chemicals(ChemicalKey inTank, Set<ChemicalKey> missing) {
+        public static final Chemicals NONE = new Chemicals(null, Set.of());
+
+        public Chemicals {
+            missing = Set.copyOf(missing);
+        }
+    }
+
     /**
      * One operation a rack can run.
      *
@@ -26,12 +57,20 @@ public interface MachineHandler {
      * @param needs    what one operation takes
      * @param outputs  what one operation gives (copies are handed out)
      * @param duration ticks per operation at speed 1
+     * @param chemical the chemical one operation takes, or null
+     * @param chances  outputs given only by chance (room is kept for them all the same)
      */
-    record Operation(long token, List<Need> needs, List<ItemStack> outputs, int duration) {
+    record Operation(long token, List<Need> needs, List<ItemStack> outputs, int duration, ChemicalNeed chemical,
+                     List<Chance> chances) {
         public Operation {
             needs = List.copyOf(needs);
             outputs = outputs.stream().map(ItemStack::copy).toList();
             duration = Math.max(1, duration);
+            chances = List.copyOf(chances);
+        }
+
+        public Operation(long token, List<Need> needs, List<ItemStack> outputs, int duration) {
+            this(token, needs, outputs, duration, null, List.of());
         }
     }
 
@@ -41,6 +80,17 @@ public interface MachineHandler {
      * @param selected the output chosen in the rack screen (stonecutter), or null
      */
     Optional<Operation> resolve(ServerType type, List<ItemStack> inputs, Item selected, ServerLevel level);
+
+    /** As {@link #resolve(ServerType, List, Item, ServerLevel)}, for handlers whose recipes take a chemical. */
+    default Optional<Operation> resolve(ServerType type, List<ItemStack> inputs, Item selected, ServerLevel level,
+                                        Chemicals chemicals) {
+        return resolve(type, inputs, selected, level);
+    }
+
+    /** Whether racks of this handler keep a chemical tank. */
+    default boolean usesChemicals() {
+        return false;
+    }
 
     /**
      * The input slot {@code stack} should go to in a rack of this type when a Chain routes it there

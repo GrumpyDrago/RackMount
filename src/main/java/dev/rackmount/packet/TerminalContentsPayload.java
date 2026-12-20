@@ -1,6 +1,7 @@
 package dev.rackmount.packet;
 
 import dev.rackmount.Rackmount;
+import dev.rackmount.storage.ChemicalKey;
 import dev.rackmount.storage.FluidKey;
 import dev.rackmount.storage.ItemKey;
 import java.util.ArrayList;
@@ -17,7 +18,8 @@ import net.minecraft.resources.ResourceLocation;
  * the new amount of that key, 0 meaning gone.
  */
 public record TerminalContentsPayload(int containerId, boolean reset, List<Map.Entry<ItemKey, Long>> items,
-                                      List<Map.Entry<FluidKey, Long>> fluids) implements CustomPacketPayload {
+                                      List<Map.Entry<FluidKey, Long>> fluids,
+                                      List<Map.Entry<ChemicalKey, Long>> chemicals) implements CustomPacketPayload {
 
     public static final Type<TerminalContentsPayload> TYPE =
             new Type<>(ResourceLocation.fromNamespaceAndPath(Rackmount.MOD_ID, "terminal_contents"));
@@ -38,6 +40,11 @@ public record TerminalContentsPayload(int containerId, boolean reset, List<Map.E
             FluidKey.STREAM_CODEC.encode(buf, e.getKey());
             buf.writeVarLong(e.getValue());
         }
+        buf.writeVarInt(p.chemicals.size());
+        for (Map.Entry<ChemicalKey, Long> e : p.chemicals) {
+            ChemicalKey.STREAM_CODEC.encode(buf, e.getKey());
+            buf.writeVarLong(e.getValue());
+        }
     }
 
     private static TerminalContentsPayload read(RegistryFriendlyByteBuf buf) {
@@ -53,7 +60,12 @@ public record TerminalContentsPayload(int containerId, boolean reset, List<Map.E
         for (int i = 0; i < fluidCount; i++) {
             fluids.add(Map.entry(FluidKey.STREAM_CODEC.decode(buf), buf.readVarLong()));
         }
-        return new TerminalContentsPayload(containerId, reset, items, fluids);
+        int chemicalCount = buf.readVarInt();
+        List<Map.Entry<ChemicalKey, Long>> chemicals = new ArrayList<>(Math.min(chemicalCount, 4096));
+        for (int i = 0; i < chemicalCount; i++) {
+            chemicals.add(Map.entry(ChemicalKey.STREAM_CODEC.decode(buf), buf.readVarLong()));
+        }
+        return new TerminalContentsPayload(containerId, reset, items, fluids, chemicals);
     }
 
     @Override

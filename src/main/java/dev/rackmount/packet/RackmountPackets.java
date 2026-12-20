@@ -15,7 +15,7 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
  */
 public final class RackmountPackets {
 
-    private static final String VERSION = "4";
+    private static final String VERSION = "5";
 
     private RackmountPackets() {
     }
@@ -38,6 +38,12 @@ public final class RackmountPackets {
             TerminalMenu menu = openTerminal(context.player(), payload.containerId());
             if (menu != null && menu.session() != null) {
                 menu.session().fill(payload.key());
+            }
+        });
+        registrar.playToServer(TerminalFillChemicalPayload.TYPE, TerminalFillChemicalPayload.STREAM_CODEC, (payload, context) -> {
+            TerminalMenu menu = openTerminal(context.player(), payload.containerId());
+            if (menu != null && menu.session() != null) {
+                menu.session().fillChemical(payload.key());
             }
         });
         registerMachines(registrar);

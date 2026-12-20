@@ -8,7 +8,10 @@ import dev.rackmount.data.ServerType;
 import dev.rackmount.data.ServerTypes;
 import dev.rackmount.packet.CraftingPayloads;
 import dev.rackmount.packet.TerminalExtractPayload;
+import dev.rackmount.packet.TerminalFillChemicalPayload;
 import dev.rackmount.packet.TerminalFillPayload;
+import dev.rackmount.storage.ChemicalBridge;
+import dev.rackmount.storage.ChemicalKey;
 import dev.rackmount.storage.FluidKey;
 import dev.rackmount.storage.ItemKey;
 import java.util.ArrayList;
@@ -26,8 +29,10 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 import net.neoforged.neoforge.client.extensions.common.IClientFluidTypeExtensions;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.network.PacketDistributor;
@@ -62,18 +67,21 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
 
     private enum Sort { COUNT, NAME }
 
-    private enum Tab { ITEMS, FLUIDS, JOBS }
+    private enum Tab { ITEMS, FLUIDS, CHEMICALS, JOBS }
 
     /** One grid cell: an item or a fluid, with its name for searching and sorting. */
-    private record Entry(ItemKey item, FluidKey fluid, long amount, String name, String namespace, boolean craftable) {
+    private record Entry(ItemKey item, FluidKey fluid, ChemicalKey chemical, long amount, String name, String namespace,
+                         boolean craftable) {
     }
 
     private EditBox search;
     private Button tabItems;
     private Button tabFluids;
     private Button tabJobs;
+    /** Only with Mekanism; then the four tabs show icons. */
+    private Button tabChemicals;
+    private final Map<Button, ItemStack> tabIcons = new java.util.LinkedHashMap<>();
     private Button sortButton;
-    private boolean fluidTab;
     private Tab tab = Tab.ITEMS;
     // The craft panel: open while craftKey is set.
     private ItemKey craftKey;
@@ -105,12 +113,28 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
     @Override
     protected void init() {
         super.init();
-        tabItems = addRenderableWidget(Button.builder(Component.translatable("gui.rackmount.terminal.items"), b -> setTab(Tab.ITEMS))
-                .bounds(leftPos + 96, topPos + 3, 31, 13).build());
-        tabFluids = addRenderableWidget(Button.builder(Component.translatable("gui.rackmount.terminal.fluids"), b -> setTab(Tab.FLUIDS))
-                .bounds(leftPos + 127, topPos + 3, 31, 13).build());
-        tabJobs = addRenderableWidget(Button.builder(Component.translatable("gui.rackmount.terminal.jobs"), b -> setTab(Tab.JOBS))
-                .bounds(leftPos + 158, topPos + 3, 31, 13).build());
+        tabIcons.clear();
+        if (ChemicalBridge.get().present()) {
+            // Four tabs do not fit as words: icons with the name as tooltip.
+            tabItems = iconTab(0, "gui.rackmount.terminal.items", new ItemStack(Items.CHEST), Tab.ITEMS);
+            tabFluids = iconTab(1, "gui.rackmount.terminal.fluids", new ItemStack(Items.WATER_BUCKET), Tab.FLUIDS);
+            ItemStack tank = new ItemStack(BuiltInRegistries.ITEM.get(
+                    ResourceLocation.fromNamespaceAndPath("mekanism", "basic_chemical_tank")));
+            tabChemicals = iconTab(2, "gui.rackmount.terminal.chemicals",
+                    tank.isEmpty() ? new ItemStack(Items.GLASS_BOTTLE) : tank, Tab.CHEMICALS);
+            tabJobs = iconTab(3, "gui.rackmount.terminal.jobs", new ItemStack(Items.CRAFTING_TABLE), Tab.JOBS);
+        } else {
+            tabItems = addRenderableWidget(Button.builder(Component.translatable("gui.rackmount.terminal.items"), b -> setTab(Tab.ITEMS))
+                    .bounds(leftPos + 96, topPos + 3, 31, 13).build());
+            tabFluids = addRenderableWidget(Button.builder(Component.translatable("gui.rackmount.terminal.fluids"), b -> setTab(Tab.FLUIDS))
+                    .bounds(leftPos + 127, topPos + 3, 31, 13).build());
+            tabJobs = addRenderableWidget(Button.builder(Component.translatable("gui.rackmount.terminal.jobs"), b -> setTab(Tab.JOBS))
+                    .bounds(leftPos + 158, topPos + 3, 31, 13).build());
+            tabChemicals = null;
+            if (tab == Tab.CHEMICALS) {
+                tab = Tab.ITEMS;
+            }
+        }
         search = new EditBox(font, leftPos + 9, topPos + 20, 118, 10, Component.translatable("gui.rackmount.terminal.search"));
         search.setBordered(true);
         search.setMaxLength(64);
@@ -235,9 +259,26 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
         return Component.translatable("gui.rackmount.terminal.sort." + sort.name().toLowerCase(Locale.ROOT));
     }
 
+    private Button iconTab(int index, String name, ItemStack icon, Tab target) {
+        Button b = addRenderableWidget(Button.builder(Component.empty(), x -> setTab(target))
+                .bounds(leftPos + 96 + index * 23, topPos + 3, 23, 13)
+                .tooltip(net.minecraft.client.gui.components.Tooltip.create(Component.translatable(name))).build());
+        tabIcons.put(b, icon);
+        return b;
+    }
+
+    private void renderTabIcons(GuiGraphics g) {
+        tabIcons.forEach((b, icon) -> {
+            g.pose().pushPose();
+            g.pose().translate(b.getX() + (b.getWidth() - 12) / 2f, b.getY() + 0.5f, 0);
+            g.pose().scale(0.75f, 0.75f, 1);
+            g.renderItem(icon, 0, 0);
+            g.pose().popPose();
+        });
+    }
+
     private void setTab(Tab next) {
         tab = next;
-        fluidTab = next == Tab.FLUIDS;
         scrollRow = 0;
         updateTabs();
         rebuild();
@@ -246,6 +287,9 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
     private void updateTabs() {
         tabItems.active = tab != Tab.ITEMS;
         tabFluids.active = tab != Tab.FLUIDS;
+        if (tabChemicals != null) {
+            tabChemicals.active = tab != Tab.CHEMICALS;
+        }
         tabJobs.active = tab != Tab.JOBS;
         if (sortButton != null) {
             sortButton.visible = tab != Tab.JOBS && craftKey == null;
@@ -258,22 +302,28 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
         builtVersion = menu.contentsVersion();
         builtQuery = search == null ? "" : search.getValue().trim().toLowerCase(Locale.ROOT);
         List<Entry> list = new ArrayList<>();
-        if (fluidTab) {
+        if (tab == Tab.FLUIDS) {
             for (Map.Entry<FluidKey, Long> e : menu.fluids().entrySet()) {
                 FluidKey key = e.getKey();
-                list.add(new Entry(null, key, e.getValue(), key.name().getString(),
+                list.add(new Entry(null, key, null, e.getValue(), key.name().getString(),
                         BuiltInRegistries.FLUID.getKey(key.fluid()).getNamespace(), false));
+            }
+        } else if (tab == Tab.CHEMICALS) {
+            for (Map.Entry<ChemicalKey, Long> e : menu.chemicals().entrySet()) {
+                ChemicalKey key = e.getKey();
+                list.add(new Entry(null, null, key, e.getValue(), ChemicalBridge.get().name(key).getString(),
+                        key.id().getNamespace(), false));
             }
         } else {
             Map<ItemKey, Long> stored = menu.items();
             for (Map.Entry<ItemKey, Long> e : stored.entrySet()) {
                 ItemKey key = e.getKey();
-                list.add(new Entry(key, null, e.getValue(), key.toStack(1).getHoverName().getString(),
+                list.add(new Entry(key, null, null, e.getValue(), key.toStack(1).getHoverName().getString(),
                         BuiltInRegistries.ITEM.getKey(key.item()).getNamespace(), menu.craftables().contains(key)));
             }
             for (ItemKey key : menu.craftables()) {
                 if (!stored.containsKey(key)) {
-                    list.add(new Entry(key, null, 0, key.toStack(1).getHoverName().getString(),
+                    list.add(new Entry(key, null, null, 0, key.toStack(1).getHoverName().getString(),
                             BuiltInRegistries.ITEM.getKey(key.item()).getNamespace(), true));
                 }
             }
@@ -330,6 +380,7 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
             rebuild();
         }
         super.render(g, mouseX, mouseY, partialTick);
+        renderTabIcons(g);
         renderGridTooltip(g, mouseX, mouseY);
         renderTooltip(g, mouseX, mouseY);
     }
@@ -379,8 +430,11 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
                 } else {
                     g.renderItemDecorations(font, stack, x, y, Panels.compact(e.amount()));
                 }
-            } else {
+            } else if (e.fluid() != null) {
                 renderFluid(g, e.fluid(), x, y);
+                drawCount(g, Panels.compact(e.amount() / 1_000) + "B", x, y);
+            } else {
+                renderChemical(g, e.chemical(), x, y);
                 drawCount(g, Panels.compact(e.amount() / 1_000) + "B", x, y);
             }
         }
@@ -526,6 +580,12 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
                 a == 0 ? 1f : a);
     }
 
+    private void renderChemical(GuiGraphics g, ChemicalKey key, int x, int y) {
+        TextureAtlasSprite sprite = minecraft.getTextureAtlas(InventoryMenu.BLOCK_ATLAS).apply(ChemicalBridge.get().icon(key));
+        int tint = ChemicalBridge.get().tint(key);
+        g.blit(x, y, 0, 16, 16, sprite, ((tint >> 16) & 0xFF) / 255f, ((tint >> 8) & 0xFF) / 255f, (tint & 0xFF) / 255f, 1f);
+    }
+
     private void drawCount(GuiGraphics g, String text, int x, int y) {
         g.pose().pushPose();
         g.pose().translate(0, 0, 200);
@@ -540,8 +600,11 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
         g.drawString(font, playerInventoryTitle, inventoryLabelX, inventoryLabelY, Panels.TEXT, false);
         String count = tab == Tab.JOBS
                 ? Panels.compact(menu.jobs().size()) + " " + Component.translatable("gui.rackmount.terminal.job_count").getString()
-                : Panels.compact(entries.size()) + " " + Component.translatable(fluidTab
-                ? "gui.rackmount.terminal.fluid_types" : "gui.rackmount.terminal.item_types").getString();
+                : Panels.compact(entries.size()) + " " + Component.translatable(switch (tab) {
+                    case FLUIDS -> "gui.rackmount.terminal.fluid_types";
+                    case CHEMICALS -> "gui.rackmount.terminal.chemical_types";
+                    default -> "gui.rackmount.terminal.item_types";
+                }).getString();
         g.drawString(font, count, 187 - font.width(count), inventoryLabelY, Panels.TEXT, false);
     }
 
@@ -561,6 +624,10 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
             if (e.craftable()) {
                 lines.add(Component.translatable("gui.rackmount.craft.hint").withStyle(ChatFormatting.YELLOW));
             }
+        } else if (e.chemical() != null) {
+            lines.add(ChemicalBridge.get().name(e.chemical()));
+            lines.add(Component.translatable("gui.rackmount.terminal.stored_mb", String.format("%,d", e.amount()))
+                    .withStyle(ChatFormatting.GRAY));
         } else {
             lines.add(e.fluid().name());
             lines.add(Component.translatable("gui.rackmount.terminal.stored_mb", String.format("%,d", e.amount()))
@@ -619,12 +686,14 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
             return;
         }
         boolean carrying = !menu.getCarried().isEmpty();
-        if (fluidTab) {
+        if (tab == Tab.FLUIDS || tab == Tab.CHEMICALS) {
             if (!carrying) {
                 return;
             }
             if (entry != null && button == 0) {
-                PacketDistributor.sendToServer(new TerminalFillPayload(menu.containerId, entry.fluid()));
+                PacketDistributor.sendToServer(entry.fluid() != null
+                        ? new TerminalFillPayload(menu.containerId, entry.fluid())
+                        : new TerminalFillChemicalPayload(menu.containerId, entry.chemical()));
             } else {
                 minecraft.gameMode.handleInventoryButtonClick(menu.containerId, TerminalMenu.BUTTON_POUR);
             }

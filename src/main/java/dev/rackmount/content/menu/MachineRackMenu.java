@@ -40,7 +40,11 @@ public final class MachineRackMenu extends AbstractContainerMenu {
     private static final int DATA_SELECTED = 2;
     private static final int DATA_AUTO_SLEEP = 3;
     private static final int DATA_GROUP = 4;
-    private static final int DATA_COUNT = 5;
+    private static final int DATA_TANK_ID = 5; // chemical raw id + 1 (0: empty)
+    private static final int DATA_TANK_LOW = 6;
+    private static final int DATA_TANK_HIGH = 7;
+    private static final int DATA_TANK_FILL = 8; // 0..1000 of the configured tank
+    private static final int DATA_COUNT = 9;
     /** "No item" in the 16-bit selected-output data slot. */
     private static final int NONE = 0xFFFF;
 
@@ -60,6 +64,12 @@ public final class MachineRackMenu extends AbstractContainerMenu {
                     case DATA_SELECTED -> rack.selected() == null ? NONE : BuiltInRegistries.ITEM.getId(rack.selected()) & NONE;
                     case DATA_AUTO_SLEEP -> rack.autoSleep() ? 1 : 0;
                     case DATA_GROUP -> rack.groupId();
+                    case DATA_TANK_ID -> rack.tankKey().map(k -> dev.rackmount.storage.ChemicalBridge.get().rawId(k) + 1)
+                            .orElse(0) & NONE;
+                    case DATA_TANK_LOW -> (int) Math.min(Integer.MAX_VALUE, rack.tankAmount()) & 0xFFFF;
+                    case DATA_TANK_HIGH -> ((int) Math.min(Integer.MAX_VALUE, rack.tankAmount()) >>> 16) & 0xFFFF;
+                    case DATA_TANK_FILL -> (int) Math.min(1000, rack.tankAmount() * 1000
+                            / Math.max(1, dev.rackmount.config.RackmountConfig.MACHINE_CHEMICAL_TANK_MB.get()));
                     default -> 0;
                 };
             }
@@ -132,6 +142,21 @@ public final class MachineRackMenu extends AbstractContainerMenu {
 
     public boolean autoSleep() {
         return data.get(DATA_AUTO_SLEEP) != 0;
+    }
+
+    /** The chemical in the tank, if any. */
+    public java.util.Optional<dev.rackmount.storage.ChemicalKey> tankChemical() {
+        int id = data.get(DATA_TANK_ID) & NONE;
+        return id == 0 ? java.util.Optional.empty() : dev.rackmount.storage.ChemicalBridge.get().byRawId(id - 1);
+    }
+
+    public int tankAmount() {
+        return (data.get(DATA_TANK_LOW) & 0xFFFF) | ((data.get(DATA_TANK_HIGH) & 0xFFFF) << 16);
+    }
+
+    /** 0..1 of the configured tank. */
+    public float tankFill() {
+        return Math.clamp(data.get(DATA_TANK_FILL) / 1000f, 0f, 1f);
     }
 
     /** The group id, or -1. */

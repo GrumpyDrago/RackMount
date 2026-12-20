@@ -5,6 +5,7 @@ import dev.rackmount.content.RackmountBlockEntities;
 import dev.rackmount.content.item.MachineServerItem;
 import dev.rackmount.data.ServerType;
 import dev.rackmount.data.ServerTypes;
+import dev.rackmount.storage.ChemicalKey;
 import dev.rackmount.world.NetworkManager;
 import java.util.ArrayList;
 import java.util.List;
@@ -47,6 +48,12 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
     private boolean autoSleep = true;
     /** The stonecutter output chosen in the screen, or null. */
     private Item selected;
+    /**
+     * Chemical tank (DESIGN.md §12): what the server's recipes take besides items. The network keeps
+     * it topped up; {@code MachineWork} takes from it in the same step as the items.
+     */
+    private ChemicalKey tankKey;
+    private long tankAmount;
 
     // Shown in the screen; set by the network manager, not saved.
     private MachineStatus status = MachineStatus.OFFLINE;
@@ -124,6 +131,22 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
         setChanged();
     }
 
+    /** The tank's chemical, if it holds any. */
+    public Optional<ChemicalKey> tankKey() {
+        return tankAmount > 0 ? Optional.ofNullable(tankKey) : Optional.empty();
+    }
+
+    public long tankAmount() {
+        return tankKey == null ? 0 : tankAmount;
+    }
+
+    /** Main thread, from {@code MachineWork}: the tank now holds {@code amount} of {@code key}. */
+    public void setTank(ChemicalKey key, long amount) {
+        this.tankKey = amount > 0 ? key : null;
+        this.tankAmount = amount > 0 ? amount : 0;
+        setChanged();
+    }
+
     public boolean autoSleep() {
         return autoSleep;
     }
@@ -173,6 +196,14 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
         }
     }
 
+    /** Empties the tank (rack broken): what it held, by chemical. */
+    public java.util.Map<ChemicalKey, Long> takeTank() {
+        java.util.Map<ChemicalKey, Long> out = tankKey == null || tankAmount <= 0 ? java.util.Map.of()
+                : java.util.Map.of(tankKey, tankAmount);
+        setTank(null, 0);
+        return out;
+    }
+
     /** Takes everything out (rack broken). */
     public List<ItemStack> removeAll() {
         List<ItemStack> all = new ArrayList<>();
@@ -209,6 +240,10 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
         if (selected != null) {
             tag.putString("selected", BuiltInRegistries.ITEM.getKey(selected).toString());
         }
+        if (tankKey != null && tankAmount > 0) {
+            tag.putString("tank", tankKey.id().toString());
+            tag.putLong("tank_amount", tankAmount);
+        }
     }
 
     @Override
@@ -226,6 +261,9 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
                 selected = BuiltInRegistries.ITEM.get(id);
             }
         }
+        ResourceLocation tank = ResourceLocation.tryParse(tag.getString("tank"));
+        tankKey = tank != null && tag.getLong("tank_amount") > 0 ? new ChemicalKey(tank) : null;
+        tankAmount = tankKey == null ? 0 : tag.getLong("tank_amount");
     }
 
     /** The rack's slots as a container for its screen. Slot 0 takes one Machine Server. */

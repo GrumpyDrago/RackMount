@@ -18,7 +18,9 @@ public enum MachineStatus {
     /** In a group that is not valid (mixed types, cycle, too large): stopped until fixed. */
     BAD_GROUP,
     /** Lent to a crafting job: running its batch (DESIGN.md §9.3). */
-    CRAFTING;
+    CRAFTING,
+    /** The recipe takes a chemical the rack's tank does not have enough of (DESIGN.md §12). */
+    NO_CHEMICAL;
 
     public String key() {
         return name().toLowerCase(java.util.Locale.ROOT);

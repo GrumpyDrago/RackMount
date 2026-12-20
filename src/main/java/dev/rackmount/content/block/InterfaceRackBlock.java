@@ -94,7 +94,7 @@ public final class InterfaceRackBlock extends Block implements EntityBlock, Netw
             for (ItemStack stack : rack.removeAllItems()) {
                 Block.popResource(level, pos, stack);
             }
-            NetworkManager.get(serverLevel).interfaceRemoved(pos, rack.takeFluids());
+            NetworkManager.get(serverLevel).interfaceRemoved(pos, rack.takeFluids(), rack.takeChemicals());
         }
         NetworkBlocks.removed(state, level, pos, newState);
         super.onRemove(state, level, pos, newState, movedByPiston);

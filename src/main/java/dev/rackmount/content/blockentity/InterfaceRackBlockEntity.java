@@ -3,6 +3,8 @@ package dev.rackmount.content.blockentity;
 import dev.rackmount.config.RackmountConfig;
 import dev.rackmount.content.RackmountBlockEntities;
 import dev.rackmount.content.block.InterfaceRackBlock;
+import dev.rackmount.storage.ChemicalBridge;
+import dev.rackmount.storage.ChemicalKey;
 import dev.rackmount.storage.FluidKey;
 import dev.rackmount.storage.ItemKey;
 import dev.rackmount.world.NetworkManager;
@@ -53,14 +55,18 @@ public final class InterfaceRackBlockEntity extends RackBlockEntity {
     public static final int BUFFER_SLOTS = 9;
     public static final int STOCK_SLOTS = 9;
 
-    /** One export slot. {@code amount} is items or mB; it is the amount to keep unless {@code pushAll}. */
+    /**
+     * One export slot. {@code amount} is items or mB; it is the amount to keep unless {@code pushAll}.
+     * {@code fluid} means "what the filter item holds": its fluid, or else its chemical (a Mekanism
+     * chemical tank, DESIGN.md §12).
+     */
     public record Stock(ItemStack filter, int amount, boolean pushAll, boolean fluid) {
         public static final Stock EMPTY = new Stock(ItemStack.EMPTY, 0, false, false);
 
         public Stock {
             filter = filter.isEmpty() ? ItemStack.EMPTY : filter.copyWithCount(1);
             amount = Math.max(0, amount);
-            fluid = fluid && fluidIn(filter).isPresent();
+            fluid = fluid && (fluidIn(filter).isPresent() || chemicalIn(filter).isPresent());
         }
 
         public boolean isEmpty() {
@@ -75,6 +81,21 @@ public final class InterfaceRackBlockEntity extends RackBlockEntity {
             return fluid ? fluidIn(filter).map(FluidKey::of) : Optional.empty();
         }
 
+        public Optional<ChemicalKey> chemicalKey() {
+            return fluid && fluidIn(filter).isEmpty() ? chemicalIn(filter) : Optional.empty();
+        }
+
+        /** Whether the filter item holds a fluid or a chemical (the slot can be in contents mode). */
+        public static boolean holdsContents(ItemStack stack) {
+            return fluidIn(stack).isPresent() || chemicalIn(stack).isPresent();
+        }
+
+        /** The chemical a container item holds, if any (needs Mekanism). */
+        public static Optional<ChemicalKey> chemicalIn(ItemStack stack) {
+            return stack.isEmpty() ? Optional.empty()
+                    : ChemicalBridge.get().contained(stack).map(ChemicalBridge.Amount::key);
+        }
+
         /** The fluid a container item holds, if any. */
         public static Optional<FluidStack> fluidIn(ItemStack stack) {
             return stack.isEmpty() ? Optional.empty() : FluidUtil.getFluidContained(stack).filter(f -> !f.isEmpty());
@@ -86,6 +107,8 @@ public final class InterfaceRackBlockEntity extends RackBlockEntity {
     private final List<ItemStack> overflow = new ArrayList<>();
     /** Buffered fluid: normally one entry; more only if fluid came back while another was put in. */
     private final Map<FluidKey, Long> fluids = new LinkedHashMap<>();
+    /** Buffered chemical, like {@link #fluids}. */
+    private final Map<ChemicalKey, Long> chemicals = new LinkedHashMap<>();
     private final Stock[] stock = new Stock[STOCK_SLOTS];
     private final IItemHandler itemHandler = new Importer();
     private final IFluidHandler fluidHandler = new FluidImporter();
@@ -127,7 +150,7 @@ public final class InterfaceRackBlockEntity extends RackBlockEntity {
     // ---- import buffer (InterfaceWork) ---------------------------------------------------------------
 
     public boolean hasImports() {
-        return !overflow.isEmpty() || !fluids.isEmpty() || buffer.stream().anyMatch(s -> !s.isEmpty());
+        return !overflow.isEmpty() || !fluids.isEmpty() || !chemicals.isEmpty() || buffer.stream().anyMatch(s -> !s.isEmpty());
     }
 
     /** Takes everything out of the buffer to send it to storage. */
@@ -149,6 +172,15 @@ public final class InterfaceRackBlockEntity extends RackBlockEntity {
     public Map<FluidKey, Long> takeFluids() {
         Map<FluidKey, Long> out = new LinkedHashMap<>(fluids);
         fluids.clear();
+        if (!out.isEmpty()) {
+            setChanged();
+        }
+        return out;
+    }
+
+    public Map<ChemicalKey, Long> takeChemicals() {
+        Map<ChemicalKey, Long> out = new LinkedHashMap<>(chemicals);
+        chemicals.clear();
         if (!out.isEmpty()) {
             setChanged();
         }
@@ -185,6 +217,37 @@ public final class InterfaceRackBlockEntity extends RackBlockEntity {
             fluids.merge(key, amount, Long::sum);
             setChanged();
         }
+    }
+
+    public void giveBackChemical(ChemicalKey key, long amount) {
+        if (amount > 0) {
+            chemicals.merge(key, amount, Long::sum);
+            setChanged();
+        }
+    }
+
+    /**
+     * Chemical import (the compat chemical handler calls this): one chemical at a time, up to
+     * {@code chemicalBufferMb}. Returns how much went in, or would.
+     */
+    public long insertChemical(ChemicalKey key, long amount, boolean simulate) {
+        if (amount <= 0 || (!chemicals.isEmpty() && (chemicals.size() > 1 || !chemicals.containsKey(key)))) {
+            return 0;
+        }
+        long n = Math.max(0, Math.min(amount, RackmountConfig.INTERFACE_CHEMICAL_BUFFER_MB.get() - bufferedChemicalAmount()));
+        if (n > 0 && !simulate) {
+            chemicals.merge(key, n, Long::sum);
+            setChanged();
+        }
+        return n;
+    }
+
+    public Optional<ChemicalKey> bufferedChemical() {
+        return chemicals.keySet().stream().findFirst();
+    }
+
+    public long bufferedChemicalAmount() {
+        return chemicals.values().stream().mapToLong(Long::longValue).sum();
     }
 
     /** Everything buffered (breaking the rack). */
@@ -235,6 +298,14 @@ public final class InterfaceRackBlockEntity extends RackBlockEntity {
             fl.add(e);
         }));
         tag.put("fluids", fl);
+        ListTag ch = new ListTag();
+        chemicals.forEach((k, v) -> {
+            CompoundTag e = new CompoundTag();
+            e.putString("key", k.id().toString());
+            e.putLong("amount", v);
+            ch.add(e);
+        });
+        tag.put("chemicals", ch);
         ListTag st = new ListTag();
         for (int i = 0; i < STOCK_SLOTS; i++) {
             Stock s = stock[i];
@@ -269,6 +340,14 @@ public final class InterfaceRackBlockEntity extends RackBlockEntity {
             CompoundTag e = (CompoundTag) t;
             FluidKey.CODEC.parse(ops, e.get("key")).result()
                     .ifPresent(k -> fluids.merge(k, e.getLong("amount"), Long::sum));
+        }
+        chemicals.clear();
+        for (Tag t : tag.getList("chemicals", Tag.TAG_COMPOUND)) {
+            CompoundTag e = (CompoundTag) t;
+            net.minecraft.resources.ResourceLocation id = net.minecraft.resources.ResourceLocation.tryParse(e.getString("key"));
+            if (id != null && e.getLong("amount") > 0) {
+                chemicals.merge(new ChemicalKey(id), e.getLong("amount"), Long::sum);
+            }
         }
         java.util.Arrays.fill(stock, Stock.EMPTY);
         for (Tag t : tag.getList("stock", Tag.TAG_COMPOUND)) {

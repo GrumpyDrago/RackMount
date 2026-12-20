@@ -1,0 +1,14 @@
+{
+  "required_mods": [
+    "mekanism"
+  ],
+  "machine_item": "mekanism:chemical_injection_chamber",
+  "recipe_types": [
+    "mekanism:injecting"
+  ],
+  "handler": "rackmount:mekanism/item_chemical_to_item",
+  "ticks_per_operation": 200,
+  "energy_per_tick": 200,
+  "idle_energy_per_tick": 80,
+  "tier": 3
+}

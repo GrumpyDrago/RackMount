@@ -11,6 +11,8 @@ import dev.rackmount.core.storage.StorageTransaction;
 import dev.rackmount.core.storage.StorageView;
 import dev.rackmount.packet.CraftingPayloads;
 import dev.rackmount.packet.TerminalContentsPayload;
+import dev.rackmount.storage.ChemicalBridge;
+import dev.rackmount.storage.ChemicalKey;
 import dev.rackmount.storage.FluidKey;
 import dev.rackmount.storage.ItemKey;
 import java.util.ArrayList;
@@ -47,16 +49,18 @@ final class TerminalHub {
     private static final int CHUNK = 512;
 
     /** What the network sent: everything (after start of tracking) or what changed. */
-    private record Contents(boolean full, Map<ItemKey, Long> items, Map<FluidKey, Long> fluids) {
+    private record Contents(boolean full, Map<ItemKey, Long> items, Map<FluidKey, Long> fluids,
+                            Map<ChemicalKey, Long> chemicals) {
     }
 
     private final NetworkManager.Running running;
     private final List<TerminalSession> sessions = new ArrayList<>();
     private final StorageView<ItemKey> items = new StorageView<>();
     private final StorageView<FluidKey> fluids = new StorageView<>();
+    private final StorageView<ChemicalKey> chemicals = new StorageView<>();
     /** The network tracks changes for us. */
     private boolean tracking;
-    /** {@link #items} and {@link #fluids} hold a full copy. */
+    /** {@link #items}, {@link #fluids} and {@link #chemicals} hold a full copy. */
     private boolean ready;
     private boolean queryInFlight;
     /** Game time of the last delta query (or of the start of tracking). */
@@ -123,11 +127,13 @@ final class TerminalHub {
                 service.post(running.host, n -> {
                     n.items().stopTracking();
                     n.fluids().stopTracking();
+                    n.chemicals().stopTracking();
                 });
                 tracking = false;
                 ready = false;
                 items.clear();
                 fluids.clear();
+                chemicals.clear();
             }
             return;
         }
@@ -154,13 +160,15 @@ final class TerminalHub {
             lastSync = now;
             queryInFlight = true;
             service.transfer(running.host,
-                    n -> new Contents(true, n.items().startTracking(), n.fluids().startTracking()),
+                    n -> new Contents(true, n.items().startTracking(), n.fluids().startTracking(),
+                            n.chemicals().startTracking()),
                     this::received, this::queryFailed);
         } else if (now - lastSync >= RackmountConfig.TERMINAL_SYNC_TICKS.get()) {
             lastSync = now;
             queryInFlight = true;
             service.transfer(running.host,
-                    n -> new Contents(false, n.items().drainChanges(), n.fluids().drainChanges()),
+                    n -> new Contents(false, n.items().drainChanges(), n.fluids().drainChanges(),
+                            n.chemicals().drainChanges()),
                     this::received, this::queryFailed);
         }
     }
@@ -170,6 +178,7 @@ final class TerminalHub {
         if (c.full()) {
             items.reset(c.items());
             fluids.reset(c.fluids());
+            chemicals.reset(c.chemicals());
             ready = true;
             for (TerminalSession s : sessions) {
                 sendFull(s);
@@ -178,12 +187,13 @@ final class TerminalHub {
         }
         items.apply(c.items());
         fluids.apply(c.fluids());
-        if (c.items().isEmpty() && c.fluids().isEmpty()) {
+        chemicals.apply(c.chemicals());
+        if (c.items().isEmpty() && c.fluids().isEmpty() && c.chemicals().isEmpty()) {
             return;
         }
         for (TerminalSession s : sessions) {
             if (s.initialized) {
-                send(s, false, c.items(), c.fluids());
+                send(s, false, c.items(), c.fluids(), c.chemicals());
             }
         }
     }
@@ -195,29 +205,37 @@ final class TerminalHub {
     }
 
     private void sendFull(TerminalSession s) {
-        send(s, true, items.asMap(), fluids.asMap());
+        send(s, true, items.asMap(), fluids.asMap(), chemicals.asMap());
         s.initialized = true;
     }
 
     /** Sends in parts of at most {@value #CHUNK} entries; only the first part resets. */
-    private static void send(TerminalSession s, boolean reset, Map<ItemKey, Long> itemMap, Map<FluidKey, Long> fluidMap) {
+    private static void send(TerminalSession s, boolean reset, Map<ItemKey, Long> itemMap, Map<FluidKey, Long> fluidMap,
+                             Map<ChemicalKey, Long> chemicalMap) {
         if (s.menu == null) {
             return;
         }
         List<Map.Entry<ItemKey, Long>> itemList = new ArrayList<>(itemMap.entrySet());
         List<Map.Entry<FluidKey, Long>> fluidList = new ArrayList<>(fluidMap.entrySet());
+        List<Map.Entry<ChemicalKey, Long>> chemicalList = new ArrayList<>(chemicalMap.entrySet());
         int i = 0;
         int f = 0;
+        int c = 0;
         boolean first = true;
-        while (first || i < itemList.size() || f < fluidList.size()) {
+        while (first || i < itemList.size() || f < fluidList.size() || c < chemicalList.size()) {
             int itemEnd = Math.min(itemList.size(), i + CHUNK);
-            int fluidEnd = Math.min(fluidList.size(), f + Math.max(0, CHUNK - (itemEnd - i)));
+            int room = CHUNK - (itemEnd - i);
+            int fluidEnd = Math.min(fluidList.size(), f + Math.max(0, room));
+            room -= fluidEnd - f;
+            int chemicalEnd = Math.min(chemicalList.size(), c + Math.max(0, room));
             TerminalContentsPayload payload = new TerminalContentsPayload(s.menu.containerId, reset && first,
-                    List.copyOf(itemList.subList(i, itemEnd)), List.copyOf(fluidList.subList(f, fluidEnd)));
+                    List.copyOf(itemList.subList(i, itemEnd)), List.copyOf(fluidList.subList(f, fluidEnd)),
+                    List.copyOf(chemicalList.subList(c, chemicalEnd)));
             PacketDistributor.sendToPlayer(s.player, payload);
             s.sent(payload);
             i = itemEnd;
             f = fluidEnd;
+            c = chemicalEnd;
             first = false;
         }
     }
@@ -397,11 +415,9 @@ final class TerminalHub {
         }
         ItemStack container = s.menu.getCarried().copyWithCount(1);
         IFluidHandlerItem probe = container.getCapability(Capabilities.FluidHandler.ITEM);
-        if (probe == null) {
-            return;
-        }
-        FluidStack offered = probe.drain(Integer.MAX_VALUE, IFluidHandler.FluidAction.SIMULATE);
+        FluidStack offered = probe == null ? FluidStack.EMPTY : probe.drain(Integer.MAX_VALUE, IFluidHandler.FluidAction.SIMULATE);
         if (offered.isEmpty()) {
+            pourChemical(s);
             return;
         }
         FluidKey key = FluidKey.of(offered);
@@ -425,6 +441,89 @@ final class TerminalHub {
                     Transfers.give(s.player, s.menu, handler == null ? container : handler.getContainer(), true);
                 },
                 () -> Transfers.give(s.player, s.menu, container, true));
+    }
+
+    // ---- chemicals (Mekanism chemical tank items, DESIGN.md §12) --------------------------------------
+
+    /**
+     * Like {@link #fill}, for a chemical: up to what the tank item accepts at once (a tank, unlike a
+     * bucket, can be partly full). What it then refuses goes back to storage.
+     */
+    void fillChemical(TerminalSession s, ChemicalKey key) {
+        if (!usable(s) || s.menu.getCarried().isEmpty() || !usable(s, Permission.EXTRACT)) {
+            return;
+        }
+        ItemStack container = s.menu.getCarried().copyWithCount(1);
+        long wanted = ChemicalBridge.get().item(container).map(h -> h.insert(key, Long.MAX_VALUE / 4, true)).orElse(0L);
+        if (wanted <= 0) {
+            return;
+        }
+        s.menu.getCarried().shrink(1);
+        RuntimeService service = RuntimeService.get(s.player.server);
+        service.transfer(running.host,
+                n -> n.accessibleChemicals().map(st -> extractUpTo(st, key, wanted)).orElse(0L), // tanks fill partly
+                got -> {
+                    if (got == 0) {
+                        Transfers.give(s.player, s.menu, container, true);
+                        return;
+                    }
+                    long filled = ChemicalBridge.get().item(container).map(h -> h.insert(key, got, false)).orElse(0L);
+                    if (filled < got) {
+                        returnChemical(service, key, got - filled);
+                    }
+                    Transfers.give(s.player, s.menu, container, true);
+                },
+                () -> Transfers.give(s.player, s.menu, container, true));
+    }
+
+    /** Like {@link #pour}, for the chemical of a tank item: storage takes all of it or none. */
+    private void pourChemical(TerminalSession s) {
+        ItemStack container = s.menu.getCarried().copyWithCount(1);
+        ChemicalBridge.Amount offered = ChemicalBridge.get().contained(container).orElse(null);
+        if (offered == null || offered.amount() <= 0) {
+            return;
+        }
+        ChemicalKey key = offered.key();
+        long amount = ChemicalBridge.get().item(container).map(h -> h.extract(key, offered.amount(), true)).orElse(0L);
+        if (amount <= 0) {
+            return;
+        }
+        s.menu.getCarried().shrink(1);
+        RuntimeService service = RuntimeService.get(s.player.server);
+        service.transfer(running.host,
+                n -> n.accessibleChemicals().map(st -> insertExact(st, key, amount)).orElse(0L),
+                stored -> {
+                    if (stored == 0) {
+                        Transfers.give(s.player, s.menu, container, true);
+                        return;
+                    }
+                    long drained = ChemicalBridge.get().item(container).map(h -> h.extract(key, amount, false)).orElse(0L);
+                    if (drained < amount) {
+                        takeBackChemical(service, key, amount - drained);
+                    }
+                    Transfers.give(s.player, s.menu, container, true);
+                },
+                () -> Transfers.give(s.player, s.menu, container, true));
+    }
+
+    private void returnChemical(RuntimeService service, ChemicalKey key, long amount) {
+        service.transfer(running.host, n -> n.accessibleChemicals().map(st -> insertUpTo(st, key, amount)).orElse(0L),
+                stored -> {
+                    if (stored < amount) {
+                        LOGGER.warn("A tank refused {} mB of {} it said it would take; {} mB could not be stored",
+                                amount, key, amount - stored);
+                    }
+                }, () -> LOGGER.warn("Lost {} mB of {}: network stopped while returning it", amount, key));
+    }
+
+    private void takeBackChemical(RuntimeService service, ChemicalKey key, long amount) {
+        service.transfer(running.host, n -> n.accessibleChemicals().map(st -> extractUpTo(st, key, amount)).orElse(0L),
+                taken -> {
+                    if (taken < amount) {
+                        LOGGER.warn("A tank gave {} mB less {} than it said; {} mB could not be taken back",
+                                amount, key, amount - taken);
+                    }
+                }, () -> { });
     }
 
     private void returnFluid(RuntimeService service, FluidKey key, long amount) {

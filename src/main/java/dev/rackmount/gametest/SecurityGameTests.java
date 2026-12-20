@@ -42,7 +42,6 @@ import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.network.payload.AdvancedOpenScreenPayload;
-import net.neoforged.neoforge.network.registration.ChannelAttributes;
 
 /**
  * Phase 8 acceptance tests (DESIGN.md §15): the permission matrix on a real network, unauthorized
@@ -96,7 +95,7 @@ public final class SecurityGameTests {
         BlockPos at = h.absolutePos(TERMINAL);
         p.moveTo(at.getX() + 0.5, at.getY() + 1, at.getZ() + 0.5);
         p.getInventory().clearContent();
-        ChannelAttributes.getOrCreateAdHocChannels(p.connection.getConnection()).addAll(List.of(
+        MockPlayers.allow(p, List.of(
                 AdvancedOpenScreenPayload.TYPE.id(), TerminalContentsPayload.TYPE.id()));
         return p;
     }

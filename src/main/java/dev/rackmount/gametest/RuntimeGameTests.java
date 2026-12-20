@@ -64,7 +64,7 @@ public final class RuntimeGameTests {
     }
 
     /** Feeds the Controller at {@code controller} every tick, so its network stays online. */
-    static void powerEachTick(GameTestHelper h, BlockPos controller) {
+    public static void powerEachTick(GameTestHelper h, BlockPos controller) {
         h.onEachTick(() -> {
             if (NetworkManager.get(h.getLevel()).host(h.absolutePos(controller)).isPresent()) {
                 IEnergyStorage e = h.getLevel().getCapability(Capabilities.EnergyStorage.BLOCK, h.absolutePos(controller), null);

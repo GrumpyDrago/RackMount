@@ -43,6 +43,12 @@ public final class RackmountConfig {
     public static final ModConfigSpec.LongValue[] FLUID_STORAGE_IDLE = new ModConfigSpec.LongValue[4];
     public static final ModConfigSpec.IntValue ITEM_TYPE_LIMIT;
     public static final ModConfigSpec.IntValue FLUID_TYPE_LIMIT;
+    public static final ModConfigSpec.LongValue[] CHEMICAL_STORAGE_BUCKETS = new ModConfigSpec.LongValue[4];
+    public static final ModConfigSpec.LongValue[] CHEMICAL_STORAGE_IDLE = new ModConfigSpec.LongValue[4];
+    public static final ModConfigSpec.IntValue CHEMICAL_TYPE_LIMIT;
+    public static final ModConfigSpec.IntValue MACHINE_CHEMICAL_TANK_MB;
+    public static final ModConfigSpec.IntValue MACHINE_CHEMICAL_RETRY_TICKS;
+    public static final ModConfigSpec.IntValue INTERFACE_CHEMICAL_BUFFER_MB;
     public static final ModConfigSpec.IntValue TERMINAL_SYNC_TICKS;
 
     public static final ModConfigSpec.IntValue MACHINE_RACK_PORTS;
@@ -212,6 +218,11 @@ public final class RackmountConfig {
                     .defineInRange("fluidStorageBucketsT" + tier, fluidBuckets[i], 0L, Long.MAX_VALUE / 4_000);
             FLUID_STORAGE_IDLE[i] = b.comment("Draw of a Fluid Storage Server T" + tier + " in a Storage Rack.")
                     .defineInRange("fluidStorageIdleT" + tier, idle[i], 0L, 1_000_000L);
+            CHEMICAL_STORAGE_BUCKETS[i] = b.comment("Buckets (1,000 mB each) a Chemical Storage Server T" + tier
+                            + " holds (needs Mekanism).")
+                    .defineInRange("chemicalStorageBucketsT" + tier, fluidBuckets[i], 0L, Long.MAX_VALUE / 4_000);
+            CHEMICAL_STORAGE_IDLE[i] = b.comment("Draw of a Chemical Storage Server T" + tier + " in a Storage Rack.")
+                    .defineInRange("chemicalStorageIdleT" + tier, idle[i], 0L, 1_000_000L);
         }
         ITEM_TYPE_LIMIT = b
                 .comment("Different items one Item Storage Server holds.")
@@ -219,6 +230,9 @@ public final class RackmountConfig {
         FLUID_TYPE_LIMIT = b
                 .comment("Different fluids one Fluid Storage Server holds.")
                 .defineInRange("fluidTypeLimit", 63, 1, 100_000);
+        CHEMICAL_TYPE_LIMIT = b
+                .comment("Different chemicals one Chemical Storage Server holds.")
+                .defineInRange("chemicalTypeLimit", 63, 1, 100_000);
         TERMINAL_SYNC_TICKS = b
                 .comment("Ticks between Terminal updates (5 = 4 times a second).")
                 .defineInRange("terminalSyncTicks", 5, 1, 200);
@@ -228,6 +242,13 @@ public final class RackmountConfig {
         MAX_GROUP_SIZE = b
                 .comment("Most Machine Racks in one group.")
                 .defineInRange("maxGroupSize", 16, 1, 1_000);
+        MACHINE_CHEMICAL_TANK_MB = b
+                .comment("Chemical tank of a Machine Rack whose server uses a chemical (mB, Mekanism machines).",
+                        "The network keeps it topped up; it must hold at least one operation's chemical.")
+                .defineInRange("chemicalTankMb", 16_000, 1, 1_000_000);
+        MACHINE_CHEMICAL_RETRY_TICKS = b
+                .comment("Ticks before a Machine Rack asks the network again for a chemical it had none of.")
+                .defineInRange("chemicalRetryTicks", 100, 1, 12_000);
         SLEEP_AFTER_TICKS = b
                 .comment("A Machine Rack on Auto Sleep that could not run this long goes to sleep.")
                 .defineInRange("sleepAfterTicks", 600, 0, 1_000_000);
@@ -321,6 +342,9 @@ public final class RackmountConfig {
         INTERFACE_FLUID_BUFFER_MB = b
                 .comment("Fluid an Interface Rack's import buffer takes before refusing more (mB).")
                 .defineInRange("fluidBufferMb", 16_000, 1, 1_000_000);
+        INTERFACE_CHEMICAL_BUFFER_MB = b
+                .comment("Chemical an Interface Rack's import buffer takes before refusing more (mB, Mekanism).")
+                .defineInRange("chemicalBufferMb", 16_000, 1, 1_000_000);
         INTERFACE_EXPORT_TICKS = b
                 .comment("Ticks between exports while an Interface Rack is moving things.")
                 .defineInRange("exportTicks", 10, 1, 1_200);

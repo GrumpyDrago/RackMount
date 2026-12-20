@@ -189,6 +189,9 @@ public final class RuntimeService {
         if (kind == StorageKind.FLUID) {
             return mount(host, id, StorageKind.FLUID, capacity, typeLimit, priority, rack, RackNetwork::mountFluids);
         }
+        if (kind == StorageKind.CHEMICAL) {
+            return mount(host, id, StorageKind.CHEMICAL, capacity, typeLimit, priority, rack, RackNetwork::mountChemicals);
+        }
         return mount(host, id, StorageKind.ITEM, capacity, typeLimit, priority, rack, RackNetwork::mountItems);
     }
 
@@ -214,6 +217,7 @@ public final class RuntimeService {
         runtime.post(host, s -> {
             s.unmountItems(id).ifPresent(u -> checkIns.add(new CheckIn(u.id(), s.id(), u.contents())));
             s.unmountFluids(id).ifPresent(u -> checkIns.add(new CheckIn(u.id(), s.id(), u.contents())));
+            s.unmountChemicals(id).ifPresent(u -> checkIns.add(new CheckIn(u.id(), s.id(), u.contents())));
         });
     }
 
@@ -269,6 +273,9 @@ public final class RuntimeService {
         }
         for (StorageUnit<FluidKey> unit : s.fluids().units()) {
             s.unmountFluids(unit.id()).ifPresent(u -> checkIns.add(new CheckIn(u.id(), s.id(), u.contents())));
+        }
+        for (StorageUnit<dev.rackmount.storage.ChemicalKey> unit : s.chemicals().units()) {
+            s.unmountChemicals(unit.id()).ifPresent(u -> checkIns.add(new CheckIn(u.id(), s.id(), u.contents())));
         }
     }
 
@@ -334,7 +341,7 @@ public final class RuntimeService {
                 hosts.add(r.host);
             }
         }
-        List<CompletableFuture<NetworkState.Snapshot<ItemKey, FluidKey>>> futures = new ArrayList<>();
+        List<CompletableFuture<NetworkState.Snapshot<ItemKey, FluidKey, dev.rackmount.storage.ChemicalKey>>> futures = new ArrayList<>();
         for (var host : hosts) {
             futures.add(runtime.query(host, RackNetwork::snapshot));
         }
@@ -343,9 +350,10 @@ public final class RuntimeService {
         for (int i = 0; i < futures.size(); i++) {
             try {
                 long left = Math.max(0, deadline - System.nanoTime());
-                NetworkState.Snapshot<ItemKey, FluidKey> snap = futures.get(i).get(left, TimeUnit.NANOSECONDS);
+                NetworkState.Snapshot<ItemKey, FluidKey, dev.rackmount.storage.ChemicalKey> snap = futures.get(i).get(left, TimeUnit.NANOSECONDS);
                 registry.applySnapshot(snap.networkId(), snap.itemUnits());
                 registry.applySnapshot(snap.networkId(), snap.fluidUnits());
+                registry.applySnapshot(snap.networkId(), snap.chemicalUnits());
                 NetworkKey key = networkKeys.get(snap.networkId());
                 if (key != null) {
                     registry.setNetworkEnergy(key, snap.energy());

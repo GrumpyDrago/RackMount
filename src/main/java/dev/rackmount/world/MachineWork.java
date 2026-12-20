@@ -12,6 +12,7 @@ import dev.rackmount.data.ServerType;
 import dev.rackmount.data.ServerTypes;
 import dev.rackmount.processing.MachineHandler;
 import dev.rackmount.processing.MachineHandlers;
+import dev.rackmount.storage.ChemicalKey;
 import dev.rackmount.storage.ItemKey;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -45,6 +46,10 @@ import net.minecraft.world.item.ItemStack;
  * <p>Groups: Parallel members share their input and output slots. A Chain member's outputs go to
  * the input slots of the members its edges lead to (round-robin among those that take them); what
  * no edge takes goes to its own output slots. A group that is not valid stops all its members.
+ *
+ * <p>Chemicals (DESIGN.md §12): a rack whose handler uses chemicals has a tank. The network keeps it
+ * topped up with the chemical the current recipe takes (and takes back a different one); an
+ * operation takes its chemical from the tank in the same all-or-nothing step as its items.
  */
 final class MachineWork {
 
@@ -61,6 +66,10 @@ final class MachineWork {
         /** Work versions of the current lend start here; versions up to lentUntil ran some lend. */
         long lendFrom;
         long lentUntil = -1;
+        /** A tank refill or return is in transit: the tank is not touched by anything else. */
+        boolean tankBusy;
+        /** Chemicals the network had none of, with the game time to ask again. */
+        final Map<ChemicalKey, Long> missing = new HashMap<>();
     }
 
     private final NetworkManager.Running running;
@@ -128,6 +137,11 @@ final class MachineWork {
         if (now - lastStatus >= RackmountConfig.MACHINE_STATUS_TICKS.get()) {
             lastStatus = now;
             showStatus(level);
+            racks.forEach((pos, e) -> {
+                if (e.missing.values().removeIf(retry -> retry <= now)) {
+                    dirty.add(pos); // ask the network for the chemical again
+                }
+            });
         }
     }
 
@@ -223,20 +237,44 @@ final class MachineWork {
         } else {
             ServerType type = rack.type().get();
             MachineHandler handler = MachineHandlers.get(type.handler()).orElseThrow();
+            MachineHandler.Chemicals chemicals = handler.usesChemicals()
+                    ? new MachineHandler.Chemicals(rack.tankKey().orElse(null), e.missing.keySet())
+                    : MachineHandler.Chemicals.NONE;
             boolean anyInput = false;
-            for (List<ItemStack> inputs : arrangements(level, pos, rack)) {
+            List<List<ItemStack>> arrangements = arrangements(level, pos, rack);
+            for (List<ItemStack> inputs : arrangements) {
                 anyInput |= inputs.stream().anyMatch(s -> !s.isEmpty());
-                op = handler.resolve(type, inputs, rack.selected(), level).orElse(null);
+                op = handler.resolve(type, inputs, rack.selected(), level, chemicals).orElse(null);
                 if (op != null) {
                     break;
+                }
+            }
+            if (op == null && !chemicals.missing().isEmpty()) {
+                // Only recipes whose chemical the network lacks: show that one and wait for it.
+                MachineHandler.Chemicals any = new MachineHandler.Chemicals(chemicals.inTank(), Set.of());
+                for (List<ItemStack> inputs : arrangements) {
+                    op = handler.resolve(type, inputs, rack.selected(), level, any).orElse(null);
+                    if (op != null) {
+                        break;
+                    }
                 }
             }
             if (op == null) {
                 e.reason = anyInput ? MachineStatus.NO_RECIPE : MachineStatus.IDLE; // empty inputs: just idle
             } else {
+                if (op.chemical() != null) {
+                    tendTank(level, service, pos, e, rack, op.chemical());
+                }
                 maxOps = possibleOps(level, pos, op);
-                e.reason = maxOps > 0 ? MachineStatus.IDLE : MachineStatus.OUTPUT_FULL;
+                e.reason = maxOps > 0 ? MachineStatus.IDLE
+                        : op.chemical() != null && !holds(rack, op.chemical(), 1) ? MachineStatus.NO_CHEMICAL
+                        : MachineStatus.OUTPUT_FULL;
             }
+        }
+        boolean wantsTank = rack.type().flatMap(t -> MachineHandlers.get(t.handler()))
+                .map(MachineHandler::usesChemicals).orElse(false);
+        if (!wantsTank && rack.tankAmount() > 0) {
+            returnTank(level, service, pos, e, rack); // server removed or changed: the chemical goes home
         }
         e.op = op;
         e.version++;
@@ -264,6 +302,14 @@ final class MachineWork {
         int maxOps = (int) Math.min(left, RackmountConfig.MAX_OPS_PER_BATCH.get());
         e.op = lend.op();
         e.reason = MachineStatus.CRAFTING;
+        MachineHandler.ChemicalNeed need = lend.op().chemical();
+        if (need != null) {
+            tendTank(level, service, pos, e, rack, need);
+            maxOps = (int) Math.min(maxOps, tankOf(rack, need.key()) / need.amount());
+            if (maxOps == 0) {
+                e.reason = MachineStatus.NO_CHEMICAL;
+            }
+        }
         e.version++;
         e.lentUntil = e.version; // a late completion of this work never counts for the rack's own slots
         Machines.Work work = new Machines.Work(e.version, lend.op().token(), lend.op().duration(), maxOps,
@@ -323,6 +369,119 @@ final class MachineWork {
         });
     }
 
+    // ---- chemical tanks (DESIGN.md §12) -------------------------------------------------------------
+
+    /** How much of {@code key} the rack's tank holds (0 if it holds another chemical). */
+    private static long tankOf(MachineRackBlockEntity rack, ChemicalKey key) {
+        return rack.tankKey().filter(key::equals).map(k -> rack.tankAmount()).orElse(0L);
+    }
+
+    /** Whether the tank holds {@code ops} operations' worth of the chemical. */
+    private static boolean holds(MachineRackBlockEntity rack, MachineHandler.ChemicalNeed need, int ops) {
+        return tankOf(rack, need.key()) >= need.amount() * ops;
+    }
+
+    /**
+     * Keeps the tank ready for {@code need}: a different chemical goes back to the network first;
+     * below half full (or below one operation) it is topped up. One transfer at a time per rack.
+     */
+    private void tendTank(ServerLevel level, RuntimeService service, BlockPos pos, Entry e, MachineRackBlockEntity rack,
+                          MachineHandler.ChemicalNeed need) {
+        if (e.tankBusy) {
+            return;
+        }
+        Optional<ChemicalKey> held = rack.tankKey();
+        if (held.isPresent() && !held.get().equals(need.key())) {
+            returnTank(level, service, pos, e, rack);
+            return;
+        }
+        long target = Math.max(RackmountConfig.MACHINE_CHEMICAL_TANK_MB.get(), need.amount());
+        long have = rack.tankAmount();
+        if ((have >= need.amount() && have >= target / 2) || e.missing.containsKey(need.key())) {
+            return;
+        }
+        ChemicalKey key = need.key();
+        long want = target - have;
+        e.tankBusy = true;
+        service.transfer(running.host,
+                n -> n.accessibleChemicals().map(st -> StorageOps.extractUpTo(st, key, want)).orElse(0L),
+                got -> {
+                    e.tankBusy = false;
+                    if (got == 0) {
+                        e.missing.put(key, level.getGameTime() + RackmountConfig.MACHINE_CHEMICAL_RETRY_TICKS.get());
+                    }
+                    intoTank(level, service, pos, key, got);
+                    dirty.add(pos);
+                },
+                () -> e.tankBusy = false); // nothing was taken out
+    }
+
+    /** Empties the tank into the network; what it does not take goes back into the tank. */
+    private void returnTank(ServerLevel level, RuntimeService service, BlockPos pos, Entry e, MachineRackBlockEntity rack) {
+        Optional<ChemicalKey> held = rack.tankKey();
+        if (e.tankBusy || held.isEmpty()) {
+            return;
+        }
+        ChemicalKey key = held.get();
+        long amount = rack.tankAmount();
+        rack.setTank(null, 0);
+        e.tankBusy = true;
+        service.transfer(running.host,
+                n -> n.accessibleChemicals().map(st -> StorageOps.insertUpTo(st, key, amount)).orElse(0L),
+                stored -> {
+                    e.tankBusy = false;
+                    intoTank(level, service, pos, key, amount - stored);
+                    dirty.add(pos);
+                },
+                () -> {
+                    e.tankBusy = false;
+                    intoTank(level, service, pos, key, amount);
+                });
+    }
+
+    /**
+     * Chemical that arrived for (or came back to) the rack at {@code pos}: into its tank, or, if the
+     * rack is gone or now holds another chemical, back to the network (logged if even that fails).
+     */
+    private void intoTank(ServerLevel level, RuntimeService service, BlockPos pos, ChemicalKey key, long amount) {
+        if (amount <= 0) {
+            return;
+        }
+        Optional<MachineRackBlockEntity> rack = level.isLoaded(pos) ? rack(level, pos) : Optional.empty();
+        if (rack.isPresent() && rack.get().tankKey().map(key::equals).orElse(true)) {
+            rack.get().setTank(key, rack.get().tankAmount() + amount);
+            return;
+        }
+        service.transfer(running.host,
+                n -> n.accessibleChemicals().map(st -> StorageOps.insertUpTo(st, key, amount)).orElse(0L),
+                stored -> {
+                    if (stored < amount) {
+                        org.slf4j.LoggerFactory.getLogger(MachineWork.class).warn(
+                                "Machine Rack at {} is gone and storage is full: lost {} mB of {}", pos, amount - stored, key);
+                    }
+                },
+                () -> org.slf4j.LoggerFactory.getLogger(MachineWork.class).warn(
+                        "Machine Rack at {} is gone and the network stopped: lost {} mB of {}", pos, amount, key));
+    }
+
+    /** A lent rack finished {@code ops}: takes their chemical from its tank; returns how many it covered. */
+    private static int takeLentChemical(ServerLevel level, BlockPos pos, MachineHandler.Operation op, int ops) {
+        MachineHandler.ChemicalNeed need = op.chemical();
+        if (need == null) {
+            return ops;
+        }
+        Optional<MachineRackBlockEntity> rack = rack(level, pos);
+        if (rack.isEmpty()) {
+            return 0;
+        }
+        long have = tankOf(rack.get(), need.key());
+        int covered = (int) Math.min(ops, have / need.amount());
+        if (covered > 0) {
+            rack.get().setTank(need.key(), have - covered * need.amount());
+        }
+        return covered;
+    }
+
     private static long activeDraw(MachineRackBlockEntity rack) {
         return rack.type().map(t -> Math.round(t.energyPerTick() * RackmountConfig.ENERGY_MULTIPLIER.get())).orElse(0L);
     }
@@ -357,9 +516,12 @@ final class MachineWork {
     private void apply(ServerLevel level, Machines.Completion<BlockPos> c) {
         Entry e = racks.get(c.rack());
         if (e != null && e.lend != null) {
-            if (c.version() >= e.lendFrom && e.lend.op().token() == c.token() && running.crafting.finished(level, e.lend, c.ops()) == 0) {
-                e.lend = null;
-                e.op = null;
+            if (c.version() >= e.lendFrom && e.lend.op().token() == c.token()) {
+                int ops = takeLentChemical(level, c.rack(), e.lend.op(), c.ops());
+                if (ops > 0 && running.crafting.finished(level, e.lend, ops) == 0) {
+                    e.lend = null;
+                    e.op = null;
+                }
             }
             dirty.add(c.rack());
             return; // a lent rack's slots are not touched
@@ -390,6 +552,8 @@ final class MachineWork {
         private final ServerLevel level;
         private final Map<BlockPos, List<ItemStack>> inputs = new HashMap<>();
         private final Map<BlockPos, List<ItemStack>> outputs = new HashMap<>();
+        /** What is left in the tanks used so far, by rack. */
+        private final Map<BlockPos, Long> tanks = new HashMap<>();
         private final Set<BlockPos> touched = new LinkedHashSet<>();
 
         Workspace(ServerLevel level) {
@@ -417,7 +581,9 @@ final class MachineWork {
             return s;
         }
 
-        private void restore(Map<BlockPos, List<ItemStack>[]> s, Set<BlockPos> touchedBefore) {
+        private void restore(Map<BlockPos, List<ItemStack>[]> s, Set<BlockPos> touchedBefore, Map<BlockPos, Long> tanksBefore) {
+            tanks.clear();
+            tanks.putAll(tanksBefore);
             inputs.clear();
             outputs.clear();
             s.forEach((p, pair) -> {
@@ -438,24 +604,50 @@ final class MachineWork {
             }
             Map<BlockPos, List<ItemStack>[]> before = save();
             Set<BlockPos> touchedBefore = new HashSet<>(touched);
+            Map<BlockPos, Long> tanksBefore = new HashMap<>(tanks);
             Optional<MachineGroup<BlockPos, ItemKey>> g = group(pos);
             boolean parallel = g.map(x -> x.mode() == MachineGroup.Mode.PARALLEL).orElse(false);
             boolean chain = g.map(x -> x.mode() == MachineGroup.Mode.CHAIN).orElse(false);
             List<BlockPos> peers = parallel ? peers(pos, g.get()) : List.of(pos);
             for (MachineHandler.Need need : op.needs()) {
                 if (!take(peers, need)) {
-                    restore(before, touchedBefore);
+                    restore(before, touchedBefore, tanksBefore);
                     return false;
                 }
             }
-            for (ItemStack output : op.outputs()) {
+            if (op.chemical() != null && !takeChemical(pos, op.chemical())) {
+                restore(before, touchedBefore, tanksBefore);
+                return false;
+            }
+            List<ItemStack> outs = new ArrayList<>(op.outputs());
+            for (MachineHandler.Chance chance : op.chances()) {
+                // Simulations keep room for every byproduct; the real operation rolls for it.
+                if (!commitRouting || level.random.nextDouble() < chance.chance()) {
+                    outs.add(chance.stack());
+                }
+            }
+            for (ItemStack output : outs) {
+                if (output.isEmpty()) {
+                    continue;
+                }
                 boolean placed = (chain && route(pos, g.get(), output.copy(), commitRouting))
                         || placeInOutputs(peers, output.copy());
                 if (!placed) {
-                    restore(before, touchedBefore);
+                    restore(before, touchedBefore, tanksBefore);
                     return false;
                 }
             }
+            return true;
+        }
+
+        /** Takes one operation's chemical from the tank of the rack at {@code pos}. */
+        private boolean takeChemical(BlockPos pos, MachineHandler.ChemicalNeed need) {
+            long have = tanks.computeIfAbsent(pos, p -> rack(level, p).map(r -> tankOf(r, need.key())).orElse(0L));
+            if (have < need.amount()) {
+                return false;
+            }
+            tanks.put(pos, have - need.amount());
+            touched.add(pos);
             return true;
         }
 
@@ -534,9 +726,14 @@ final class MachineWork {
 
         void commit() {
             for (BlockPos p : touched) {
-                rack(level, p).ifPresent(r -> r.replaceInputsAndOutputs(
-                        inputs.containsKey(p) ? inputs.get(p) : r.inputs(),
-                        outputs.containsKey(p) ? outputs.get(p) : r.outputs()));
+                rack(level, p).ifPresent(r -> {
+                    r.replaceInputsAndOutputs(
+                            inputs.containsKey(p) ? inputs.get(p) : r.inputs(),
+                            outputs.containsKey(p) ? outputs.get(p) : r.outputs());
+                    if (tanks.containsKey(p)) {
+                        r.setTank(r.tankKey().orElse(null), tanks.get(p));
+                    }
+                });
             }
         }
     }

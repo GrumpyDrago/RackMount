@@ -20,14 +20,16 @@ import java.util.UUID;
  *
  * @param <I> item key type
  * @param <F> fluid key type
+ * @param <C> chemical key type
  * @param <P> position type
  */
-public class NetworkState<I, F, P> {
+public class NetworkState<I, F, C, P> {
 
     private final long id;
     private Topology<P> topology;
     private final NetworkStorage<I> items = new NetworkStorage<>();
     private final NetworkStorage<F> fluids = new NetworkStorage<>();
+    private final NetworkStorage<C> chemicals = new NetworkStorage<>();
     private final NetworkPower<P> power;
     /** The rack each mounted unit is in; a null value means "no rack". */
     private final Map<UUID, P> unitRacks = new HashMap<>();
@@ -81,6 +83,11 @@ public class NetworkState<I, F, P> {
         return fluids;
     }
 
+    /** All mounted chemical storage; see {@link #items()}. */
+    public NetworkStorage<C> chemicals() {
+        return chemicals;
+    }
+
     /**
      * Item storage as players and machines see it: empty while the network has no power (DESIGN.md
      * Â§6.4: storage becomes inaccessible, never lost). Units of unpowered racks are disabled inside.
@@ -92,6 +99,11 @@ public class NetworkState<I, F, P> {
     /** Fluid storage as players and machines see it; see {@link #accessibleItems()}. */
     public Optional<NetworkStorage<F>> accessibleFluids() {
         return power.online() ? Optional.of(fluids) : Optional.empty();
+    }
+
+    /** Chemical storage as players and machines see it; see {@link #accessibleItems()}. */
+    public Optional<NetworkStorage<C>> accessibleChemicals() {
+        return power.online() ? Optional.of(chemicals) : Optional.empty();
     }
 
     public NetworkPower<P> power() {
@@ -128,8 +140,17 @@ public class NetworkState<I, F, P> {
         return true;
     }
 
+    /** Mounts a chemical unit in {@code rack} (null: no rack). False if its id is already mounted. */
+    public boolean mountChemicals(StorageUnit<C> unit, int priority, P rack) {
+        if (isMounted(unit.id()) || !chemicals.mount(unit, priority, powered(rack))) {
+            return false;
+        }
+        unitRacks.put(unit.id(), rack);
+        return true;
+    }
+
     public boolean isMounted(UUID unit) {
-        return items.isMounted(unit) || fluids.isMounted(unit);
+        return items.isMounted(unit) || fluids.isMounted(unit) || chemicals.isMounted(unit);
     }
 
     public Optional<StorageUnit<I>> unmountItems(UUID unit) {
@@ -144,6 +165,12 @@ public class NetworkState<I, F, P> {
         return removed;
     }
 
+    public Optional<StorageUnit<C>> unmountChemicals(UUID unit) {
+        Optional<StorageUnit<C>> removed = chemicals.unmount(unit);
+        removed.ifPresent(u -> unitRacks.remove(u.id()));
+        return removed;
+    }
+
     /** A mounted unit's rack or storage priority changed. */
     public void updateUnit(UUID unit, P rack, int priority) {
         if (!isMounted(unit)) {
@@ -152,6 +179,7 @@ public class NetworkState<I, F, P> {
         unitRacks.put(unit, rack);
         items.setPriority(unit, priority);
         fluids.setPriority(unit, priority);
+        chemicals.setPriority(unit, priority);
         racksChanged = true;
         refreshEnabled();
     }
@@ -170,8 +198,8 @@ public class NetworkState<I, F, P> {
         racksChanged = false;
         unitRacks.forEach((unit, rack) -> {
             boolean on = powered(rack);
-            if (!items.setEnabled(unit, on)) {
-                fluids.setEnabled(unit, on);
+            if (!items.setEnabled(unit, on) && !fluids.setEnabled(unit, on)) {
+                chemicals.setEnabled(unit, on);
             }
         });
     }
@@ -204,7 +232,7 @@ public class NetworkState<I, F, P> {
      * Immutable copy of everything this network persists, taken at one instant (DESIGN.md Â§14.2,
      * save consistency): its mounted storage units and its stored energy.
      */
-    public Snapshot<I, F> snapshot() {
+    public Snapshot<I, F, C> snapshot() {
         power.collectInbox(); // energy already accepted by the Controller is part of this instant
         Map<UUID, Map<I, Long>> itemUnits = new HashMap<>();
         for (StorageUnit<I> unit : items.units()) {
@@ -214,11 +242,15 @@ public class NetworkState<I, F, P> {
         for (StorageUnit<F> unit : fluids.units()) {
             fluidUnits.put(unit.id(), unit.contents());
         }
-        return new Snapshot<>(id, Map.copyOf(itemUnits), Map.copyOf(fluidUnits), power.stored());
+        Map<UUID, Map<C, Long>> chemicalUnits = new HashMap<>();
+        for (StorageUnit<C> unit : chemicals.units()) {
+            chemicalUnits.put(unit.id(), unit.contents());
+        }
+        return new Snapshot<>(id, Map.copyOf(itemUnits), Map.copyOf(fluidUnits), Map.copyOf(chemicalUnits), power.stored());
     }
 
     /** What a network contributes to a save. */
-    public record Snapshot<I, F>(long networkId, Map<UUID, Map<I, Long>> itemUnits,
-                                 Map<UUID, Map<F, Long>> fluidUnits, long energy) {
+    public record Snapshot<I, F, C>(long networkId, Map<UUID, Map<I, Long>> itemUnits,
+                                    Map<UUID, Map<F, Long>> fluidUnits, Map<UUID, Map<C, Long>> chemicalUnits, long energy) {
     }
 }

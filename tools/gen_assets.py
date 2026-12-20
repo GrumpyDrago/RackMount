@@ -27,7 +27,7 @@ RACK_LIGHTS = {"offline": (90, 92, 98), "online": (70, 210, 110), "no_power": (6
                "no_port": (235, 155, 40)}
 BATTERY_COLORS = {1: (200, 60, 60), 2: (230, 180, 50), 3: (80, 200, 230)}
 TIER_COLORS = {1: (150, 150, 155), 2: (230, 180, 50), 3: (80, 200, 230), 4: (180, 90, 220)}
-STORAGE_KINDS = {"item": (70, 130, 220), "fluid": (60, 190, 200)}
+STORAGE_KINDS = {"item": (70, 130, 220), "fluid": (60, 190, 200), "chemical": (190, 200, 70)}
 STORAGE_SERVERS = [f"{kind}_storage_server_t{tier}" for kind in STORAGE_KINDS for tier in TIER_COLORS]
 STATUS_RACKS = ["load_bank_rack", "storage_rack", "terminal", "machine_rack", "security_rack", "access_point_rack",
                 "pattern_rack", "compute_rack", "pattern_terminal"]
@@ -544,6 +544,8 @@ def main() -> int:
         "block.rackmount.terminal": "Terminal",
         "tooltip.rackmount.item_storage": "%s items, %s types",
         "tooltip.rackmount.fluid_storage": "%s buckets, %s fluids",
+        "tooltip.rackmount.chemical_storage": "%s buckets, %s chemicals",
+        "tooltip.rackmount.needs_mekanism": "Needs Mekanism",
         "tooltip.rackmount.storage_id": "ID %s",
         "tooltip.rackmount.storage_new": "New: gets its ID in a Storage Rack",
         "message.rackmount.terminal.not_connected": "This Terminal is not part of a running network.",
@@ -555,11 +557,13 @@ def main() -> int:
         "gui.rackmount.slot.conflict": "ID conflict: another rack has this server's ID",
         "gui.rackmount.terminal.items": "Items",
         "gui.rackmount.terminal.fluids": "Fluids",
+        "gui.rackmount.terminal.chemicals": "Chemicals",
         "gui.rackmount.terminal.search": "Search (@mod)",
         "gui.rackmount.terminal.sort.count": "By count",
         "gui.rackmount.terminal.sort.name": "By name",
         "gui.rackmount.terminal.item_types": "types",
         "gui.rackmount.terminal.fluid_types": "fluids",
+        "gui.rackmount.terminal.chemical_types": "chemicals",
         "gui.rackmount.terminal.stored": "Stored: %s",
         "gui.rackmount.terminal.stored_mb": "Stored: %s mB",
         "tooltip.rackmount.battery_module": "Adds %s FE to the network pool in a UPS Rack",
@@ -649,6 +653,7 @@ def main() -> int:
         "gui.rackmount.interface.push_all": "Push all",
         "gui.rackmount.interface.item": "Item",
         "gui.rackmount.interface.fluid": "Fluid",
+        "gui.rackmount.interface.chemical": "Chemical",
         "gui.rackmount.interface.amount": "Amount",
         # Phase 8: security and wireless.
         "block.rackmount.security_rack": "Security Rack",
@@ -738,6 +743,8 @@ def main() -> int:
         "gui.rackmount.job.status.stuck": "Stuck",
         "gui.rackmount.job.status.returning": "Returning items",
         "gui.rackmount.machine.status.crafting": "Crafting (job)",
+        "gui.rackmount.machine.status.no_chemical": "Needs chemical",
+        "gui.rackmount.machine.tank": "%s: %s mB",
         "gui.rackmount.pattern.crafting": "Crafting",
         "gui.rackmount.pattern.processing": "Processing",
         "gui.rackmount.pattern.clear": "Clear",

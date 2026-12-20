@@ -35,11 +35,11 @@ public final class MachineHandlers {
     public static final ResourceLocation SMITHING = id("smithing");
     public static final ResourceLocation CRAFTING = id("crafting");
 
-    private static final Map<ResourceLocation, MachineHandler> HANDLERS = Map.of(
+    private static final Map<ResourceLocation, MachineHandler> HANDLERS = new java.util.concurrent.ConcurrentHashMap<>(Map.of(
             COOKING, new Cooking(),
             STONECUTTING, new Stonecutting(),
             SMITHING, new Smithing(),
-            CRAFTING, new Crafting());
+            CRAFTING, new Crafting()));
 
     private MachineHandlers() {
     }
@@ -48,13 +48,20 @@ public final class MachineHandlers {
         return Optional.ofNullable(HANDLERS.get(id));
     }
 
+    /** Adds a handler (compat code, at mod construction: before any server type loads). */
+    public static void register(ResourceLocation id, MachineHandler handler) {
+        if (HANDLERS.putIfAbsent(id, handler) != null) {
+            throw new IllegalStateException("Machine handler " + id + " is already registered");
+        }
+    }
+
     private static ResourceLocation id(String path) {
         return ResourceLocation.fromNamespaceAndPath(Rackmount.MOD_ID, path);
     }
 
     /** Recipes of the type's recipe types that are {@code cls}, in recipe-manager order. */
     @SuppressWarnings({"unchecked", "rawtypes"})
-    private static <R> List<RecipeHolder<?>> recipes(ServerType type, Class<R> cls, ServerLevel level) {
+    public static <R> List<RecipeHolder<?>> recipes(ServerType type, Class<R> cls, ServerLevel level) {
         List<RecipeHolder<?>> out = new ArrayList<>();
         for (ResourceLocation id : type.recipeTypes()) {
             RecipeType<?> recipeType = BuiltInRegistries.RECIPE_TYPE.get(id);
@@ -70,7 +77,7 @@ public final class MachineHandlers {
         return out;
     }
 
-    private static long token(RecipeHolder<?> recipe, List<MachineHandler.Need> needs) {
+    public static long token(RecipeHolder<?> recipe, List<MachineHandler.Need> needs) {
         return (long) recipe.id().hashCode() * 1_000_003L + needs.hashCode();
     }
 

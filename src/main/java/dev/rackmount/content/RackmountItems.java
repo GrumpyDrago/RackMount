@@ -76,12 +76,12 @@ public final class RackmountItems {
     /** One item for every machine; the {@code server_type} component says which (DESIGN.md §7.1). */
     public static final DeferredItem<MachineServerItem> MACHINE_SERVER = ITEMS.registerItem("machine_server",
             MachineServerItem::new, new Item.Properties().stacksTo(1));
-    /** Item Storage Server T1-T4, then Fluid Storage Server T1-T4. */
+    /** Item Storage Server T1-T4, then Fluid, then Chemical (Mekanism) Storage Server T1-T4. */
     public static final List<DeferredItem<StorageServerItem>> STORAGE_SERVERS = new ArrayList<>();
     public static final Map<NodeColor, DeferredItem<BlockItem>> CABLES = new EnumMap<>(NodeColor.class);
 
     static {
-        for (StorageKind<?> kind : List.of(StorageKind.ITEM, StorageKind.FLUID)) {
+        for (StorageKind<?> kind : List.of(StorageKind.ITEM, StorageKind.FLUID, StorageKind.CHEMICAL)) {
             for (int tier = 1; tier <= 4; tier++) {
                 int t = tier;
                 STORAGE_SERVERS.add(ITEMS.registerItem(kind.name() + "_storage_server_t" + tier,
@@ -111,7 +111,10 @@ public final class RackmountItems {
                         output.accept(LOAD_BANK_RACK.get());
                         output.accept(STORAGE_RACK.get());
                         output.accept(TERMINAL.get());
-                        STORAGE_SERVERS.forEach(item -> output.accept(item.get()));
+                        STORAGE_SERVERS.stream()
+                                .filter(item -> item.get().kind() != StorageKind.CHEMICAL
+                                        || dev.rackmount.storage.ChemicalBridge.get().present())
+                                .forEach(item -> output.accept(item.get()));
                         output.accept(MACHINE_RACK.get());
                         output.accept(INTERFACE_RACK.get());
                         output.accept(SECURITY_RACK.get());

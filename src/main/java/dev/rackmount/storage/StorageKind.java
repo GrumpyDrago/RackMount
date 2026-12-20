@@ -6,7 +6,7 @@ import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 
 /**
- * A kind of storage server contents (DESIGN.md §3.2, §8.1): items or fluids. Each kind has its own
+ * A kind of storage server contents (DESIGN.md §3.2, §8.1): items, fluids or chemicals. Each kind has its own
  * key type and its own storage in a network.
  *
  * @param <K> key type
@@ -15,7 +15,9 @@ public final class StorageKind<K> {
 
     public static final StorageKind<ItemKey> ITEM = new StorageKind<>("item", ItemKey.CODEC, ItemKey.STREAM_CODEC);
     public static final StorageKind<FluidKey> FLUID = new StorageKind<>("fluid", FluidKey.CODEC, FluidKey.STREAM_CODEC);
-    private static final List<StorageKind<?>> ALL = List.of(ITEM, FLUID);
+    /** Mekanism chemicals (DESIGN.md §12); storable without Mekanism, but nothing makes them then. */
+    public static final StorageKind<ChemicalKey> CHEMICAL = new StorageKind<>("chemical", ChemicalKey.CODEC, ChemicalKey.STREAM_CODEC);
+    private static final List<StorageKind<?>> ALL = List.of(ITEM, FLUID, CHEMICAL);
 
     private final String name;
     private final Codec<K> codec;

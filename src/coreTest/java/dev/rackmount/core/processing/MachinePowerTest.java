@@ -17,7 +17,7 @@ import org.junit.jupiter.api.Test;
 class MachinePowerTest {
 
     @SafeVarargs
-    private static NetworkState<String, String, String> network(long energy, MachineLink<String> link,
+    private static NetworkState<String, String, String, String> network(long energy, MachineLink<String> link,
                                                                  PowerAllocator.Consumer<String>... racks) {
         NetworkPower.Config<String> config = new NetworkPower.Config<>(1_000_000, 0, List.of(racks), 0);
         NetworkPower<String> power = new NetworkPower<>(energy, config, new PowerLink<>());
@@ -31,7 +31,7 @@ class MachinePowerTest {
     @Test
     void runningMachinesDrawIdlePlusActive() {
         MachineLink<String> link = new MachineLink<>();
-        NetworkState<String, String, String> n = network(10_000, link, rack("m", 8, 5));
+        NetworkState<String, String, String, String> n = network(10_000, link, rack("m", 8, 5));
         n.machines().add("m", 8, false);
         n.tick(1);
         assertEquals(8, n.power().gauge().draw());
@@ -44,7 +44,7 @@ class MachinePowerTest {
     void anActiveMachineCanPushALessImportantRackOff() {
         MachineLink<String> link = new MachineLink<>();
         // 40 FE: the machine idles at 8 next to a 30 FE rack; running it needs 28.
-        NetworkState<String, String, String> n = network(40, link, rack("m", 8, 9), rack("lamp", 30, 1));
+        NetworkState<String, String, String, String> n = network(40, link, rack("m", 8, 9), rack("lamp", 30, 1));
         n.machines().add("m", 8, false);
         n.tick(1);
         assertTrue(n.power().isPowered("lamp"));
@@ -58,7 +58,7 @@ class MachinePowerTest {
     @Test
     void completionsAndViewsReachTheLink() {
         MachineLink<String> link = new MachineLink<>();
-        NetworkState<String, String, String> n = network(1_000_000, link, rack("m", 8, 5));
+        NetworkState<String, String, String, String> n = network(1_000_000, link, rack("m", 8, 5));
         n.setMachineViewInterval(1);
         n.machines().add("m", 8, false);
         n.machines().setWork("m", new Machines.Work(3, 9, 5, 100, 8, 20));
@@ -76,7 +76,7 @@ class MachinePowerTest {
     @Test
     void anUnpoweredNetworkRunsNoMachine() {
         MachineLink<String> link = new MachineLink<>();
-        NetworkState<String, String, String> n = network(0, link, rack("m", 8, 5));
+        NetworkState<String, String, String, String> n = network(0, link, rack("m", 8, 5));
         n.machines().add("m", 8, false);
         n.machines().setWork("m", new Machines.Work(1, 1, 1, 100, 8, 20));
         for (int t = 1; t <= 10; t++) {
@@ -90,7 +90,7 @@ class MachinePowerTest {
     @Test
     void drawOverridesStopWhenTheLastMachineLeaves() {
         MachineLink<String> link = new MachineLink<>();
-        NetworkState<String, String, String> n = network(10_000, link, rack("m", 8, 5));
+        NetworkState<String, String, String, String> n = network(10_000, link, rack("m", 8, 5));
         n.machines().add("m", 8, false);
         n.machines().setWork("m", new Machines.Work(1, 1, 10, 100, 8, 20));
         n.tick(1);

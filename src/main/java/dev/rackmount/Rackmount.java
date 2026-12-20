@@ -14,6 +14,7 @@ import dev.rackmount.world.NetworkEvents;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
+import net.neoforged.fml.ModList;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.loading.FMLEnvironment;
@@ -38,6 +39,9 @@ public final class Rackmount {
         modBus.addListener(RackmountPackets::register);
         RackmountItems.TABS.register(modBus);
         NetworkEvents.register(NeoForge.EVENT_BUS);
+        if (ModList.get().isLoaded("mekanism")) {
+            dev.rackmount.compat.mekanism.MekanismCompat.init(modBus); // only class-loaded with Mekanism (rule 7)
+        }
         if (FMLEnvironment.dist == Dist.CLIENT) {
             RackmountClient.register(modBus);
         }

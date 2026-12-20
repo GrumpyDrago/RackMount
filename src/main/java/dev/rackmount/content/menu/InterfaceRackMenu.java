@@ -2,9 +2,11 @@ package dev.rackmount.content.menu;
 
 import dev.rackmount.content.RackmountBlocks;
 import dev.rackmount.content.RackmountMenus;
-import dev.rackmount.content.blockentity.InterfaceRackBlockEntity;
 import dev.rackmount.content.blockentity.InterfaceRackBlockEntity.Stock;
+import dev.rackmount.content.blockentity.InterfaceRackBlockEntity;
 import dev.rackmount.packet.InterfaceStockPayload;
+import dev.rackmount.storage.ChemicalBridge;
+import dev.rackmount.storage.ChemicalKey;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.world.Container;
@@ -38,7 +40,8 @@ public final class InterfaceRackMenu extends AbstractContainerMenu {
     // Data slots travel as 16 bits: amounts are split in two.
     private static final int DATA_PER_STOCK = 3; // amount low, amount high, flags
     private static final int DATA_FLUID = STOCK * DATA_PER_STOCK; // buffered fluid id (+1), amount low, high
-    private static final int DATA_COUNT = DATA_FLUID + 3;
+    private static final int DATA_CHEMICAL = DATA_FLUID + 3; // buffered chemical raw id (+1), amount low, high
+    private static final int DATA_COUNT = DATA_CHEMICAL + 3;
     private static final int FLAG_PUSH = 1;
     private static final int FLAG_FLUID = 2;
 
@@ -58,6 +61,14 @@ public final class InterfaceRackMenu extends AbstractContainerMenu {
                         case 0 -> s.amount() & 0xFFFF;
                         case 1 -> (s.amount() >>> 16) & 0xFFFF;
                         default -> (s.pushAll() ? FLAG_PUSH : 0) | (s.fluid() ? FLAG_FLUID : 0);
+                    };
+                }
+                if (index >= DATA_CHEMICAL) {
+                    int amount = (int) Math.min(Integer.MAX_VALUE, rack.bufferedChemicalAmount());
+                    return switch (index - DATA_CHEMICAL) {
+                        case 0 -> rack.bufferedChemical().map(k -> ChemicalBridge.get().rawId(k) + 1).orElse(0) & 0xFFFF;
+                        case 1 -> amount & 0xFFFF;
+                        default -> (amount >>> 16) & 0xFFFF;
                     };
                 }
                 int amount = (int) Math.min(Integer.MAX_VALUE, rack.bufferedFluidAmount());
@@ -147,6 +158,16 @@ public final class InterfaceRackMenu extends AbstractContainerMenu {
         return (data.get(DATA_FLUID + 1) & 0xFFFF) | ((data.get(DATA_FLUID + 2) & 0xFFFF) << 16);
     }
 
+    /** The buffered chemical, if any (Mekanism). */
+    public java.util.Optional<ChemicalKey> bufferedChemical() {
+        int id = data.get(DATA_CHEMICAL) & 0xFFFF;
+        return id == 0 ? java.util.Optional.empty() : ChemicalBridge.get().byRawId(id - 1);
+    }
+
+    public int bufferedChemicalAmount() {
+        return (data.get(DATA_CHEMICAL + 1) & 0xFFFF) | ((data.get(DATA_CHEMICAL + 2) & 0xFFFF) << 16);
+    }
+
     // ---- server edits --------------------------------------------------------------------------------
 
     @Override
@@ -158,7 +179,7 @@ public final class InterfaceRackMenu extends AbstractContainerMenu {
                 if (carried.isEmpty()) {
                     rack.setStock(stock, Stock.EMPTY);
                 } else {
-                    boolean fluid = Stock.fluidIn(carried).isPresent();
+                    boolean fluid = Stock.holdsContents(carried);
                     rack.setStock(stock, new Stock(carried, fluid ? BUCKET : carried.getCount(), false, fluid));
                 }
             }

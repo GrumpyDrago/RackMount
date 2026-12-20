@@ -86,7 +86,7 @@ A digital storage, processing and autocrafting mod built around **server racks**
 | Machine Server | **One item** with a `server_type` data component (§7). Not one item per machine. Named after its machine ("Furnace Server"); tooltip shows tier and energy. Phase 6: one per loaded type in the creative tab; crafting recipes come with progression (§13). Stacks to 1. |
 | Item Storage Server T1–T4 | Contents stored in world save data, referenced by ID (§8.2). The ID is assigned when the server first goes into a Storage Rack. Tooltip: tier, capacity, type limit and a short ID; never the contents. Stacks to 1. |
 | Fluid Storage Server T1–T4 | Same, in mB. The ID records its kind: a fluid ID never mounts as items and vice versa. |
-| Chemical Storage Server T1–T4 | Usable only when Mekanism is installed (§12). |
+| Chemical Storage Server T1–T4 | Same, in mB, for Mekanism chemicals (Phase 10). Always registered; hidden from the creative tab and marked "Needs Mekanism" without it. Storage itself works without Mekanism (keys are chemical ids), but nothing can make or use chemicals then. |
 | Blank Pattern / Encoded Pattern | Crafting or processing pattern (§9.1), stored on the item as a data component (the recipe, not contents). Tooltip: kind, machine, inputs, outputs. Blank stacks to 64, encoded to 1. Creative tab for now. |
 | Memory Module T1–T3 | Compute Rack: memory per job (items a job holds plus what its remaining crafts make). The rack's memory is the sum of its modules. Stacks to 16. |
 | Co-processor T1–T3 | Compute Rack: number of parallel jobs (sum of its modules). Stacks to 16. |
@@ -128,7 +128,7 @@ A digital storage, processing and autocrafting mod built around **server racks**
 
 ### 6.1 Units
 - The network uses **FE** internally (NeoForge `Capabilities.EnergyStorage.BLOCK`).
-- Mekanism machines accept FE; any Joule figures from Mekanism must be converted via the Mekanism config ratio **[VERIFY]** (commonly 2.5 J = 1 FE).
+- Mekanism machines accept FE; Mekanism itself counts in Joules (verified in 10.7.19: `general.feConversionRate`, default 2.5 J = 1 FE). Rackmount never talks to Mekanism energy: Mekanism server types state FE in their JSON, derived as Mekanism's default J/t ÷ 2.5 × 1.25 (§11 guideline).
 
 ### 6.2 Network energy pool
 - One pool per network. The **Controller is the only input**. Nothing else on the network accepts external energy.
@@ -181,6 +181,7 @@ Location: `data/<namespace>/rackmount/server_type/<name>.json`
 - Missing mod → type skipped silently (debug log only). Existing servers of a now-missing type show "Unknown type" and do nothing, but are **not deleted**.
 - A type is also skipped (with a warning) if its handler, machine item or a recipe type is unknown, if `"recipe"` timing is used with a handler whose recipes have no duration, or if the config allow/deny lists exclude it.
 - Built-in types (namespace `rackmount`): `furnace`, `blast_furnace`, `smoker` (recipe time), `stonecutter` (20 ticks), `smithing_table` (40 ticks, tier 2). A datapack overrides or removes them like any data file.
+- Mekanism types (Phase 10, `required_mods: ["mekanism"]`, 200 ticks like Mekanism's base machines): `mekanism_enrichment_chamber`, `mekanism_crusher`, `mekanism_energized_smelter` (25 FE/t), `mekanism_precision_sawmill`, `mekanism_combiner` (25), `mekanism_osmium_compressor` (50), `mekanism_metallurgic_infuser` (25), `mekanism_purification_chamber` (100, tier 3), `mekanism_chemical_injection_chamber` (200, tier 3). Idle draw is 40% of active.
 - The loaded types are sent to clients on login and on reload (names, tooltips, creative tab). A reload makes every rack look up its recipe again; progress survives if the recipe is unchanged.
 
 ### 7.3 Handlers (code)
@@ -192,9 +193,13 @@ Handlers adapt a recipe class into a uniform `VirtualRecipe` (inputs, outputs, c
 | `rackmount:stonecutting` | stonecutter |
 | `rackmount:smithing` | smithing transform |
 | `rackmount:crafting` | shaped/shapeless (the **Assembler** server; used by autocrafting). Phase 9. |
-| `rackmount:mekanism/item_to_item` | crushing, enriching, smelting-likes |
-| `rackmount:mekanism/item_chemical_to_item` | injecting, purifying, metallurgic infusing **[VERIFY recipe classes]** |
+| `rackmount:mekanism/item_to_item` | crushing, enriching, Mekanism smelting (`ItemStackToItemStackRecipe`) |
+| `rackmount:mekanism/item_chemical_to_item` | compressing, purifying, injecting, metallurgic infusing (`ItemStackChemicalToItemStackRecipe`, verified in 10.7.19) |
+| `rackmount:mekanism/combining` | combiner: main + extra item from two different input slots |
+| `rackmount:mekanism/sawing` | precision sawmill: main output + byproduct by chance |
 | further Mekanism handlers | added per recipe class as needed |
+
+**Chemicals in recipes (Phase 10).** An operation may take a chemical (`ChemicalNeed`): a recipe used per tick costs its per-tick amount × the type's ticks per operation (as in Mekanism: a 200-tick Purifier operation at 1 mB/t costs 200 mB); otherwise its fixed amount. A Machine Rack whose handler uses chemicals has a **chemical tank** (`chemicalTankMb`, saved with the rack). The main thread keeps it filled with the current recipe's chemical from network storage (a transfer when it is below half full or below one operation; a different chemical goes back to storage first), and an operation takes its chemical from the tank in the same all-or-nothing step as its items (§7.4). Recipes using the tank's chemical come first; a chemical the network had none of is not asked for again for `chemicalRetryTicks`, and recipes using another chemical are tried meanwhile. Without enough chemical the rack shows "Needs chemical". When the server is taken out (or its type no longer uses chemicals) the tank goes back to storage; breaking the rack sends it to the network, else it is lost (logged). Lent racks (§9.3) take their chemical from their tank too. **Chance outputs:** room is kept for every byproduct when checking whether an operation fits; the real operation rolls for it.
 
 Handlers look up recipes on the main thread only (the recipe manager is world state, rule 1). Smithing slots: 1 = template, 2 = base, 3 = addition. Stonecutting needs the output chosen in the rack screen. Cooking gives no experience.
 
@@ -205,7 +210,7 @@ Handlers that depend on another mod live in `compat.<modid>` and are only class-
 - **Split of work:** the main thread looks up the recipe in the input slots and tells the network thread the operation's duration, its draw and how many operations the slots allow (`maxOps`, simulated on copies: inputs present and outputs fit). The network thread keeps `progress` per rack: each tick it is powered, `progress += speedMultiplier`; while `progress >= ticksPerOp` and fewer than `maxOps` operations are pending → one operation finished. Running racks draw `energy_per_tick`, others their idle draw.
 - **Applying:** finished operations go back to the main thread (lock-free queue), which applies each one on copies of every slot involved: take all inputs, place all outputs, write back only if the whole operation fits. Items never leave the slots in between, so an operation happens fully or not at all (rule 5). A finished operation whose recipe has changed meanwhile is dropped: only progress is lost, never items.
 - Progress is not saved; an unloaded or restarted network starts its current operations again.
-- Random byproducts use a seeded RNG per rack for reproducibility in tests.
+- Random byproducts roll with the level's RNG when an operation is applied (tests check bounds, not exact counts).
 - **Falling behind:** the main thread sends one tick command per server tick. If a network thread is behind, it processes missed ticks up to `maxCatchUpTicks` (config, default 20) in one pass and drops the rest (logged at debug, counted in the profiler). This keeps throughput roughly correct without a backlog spiral.
 
 ### 7.5 Groups
@@ -222,7 +227,7 @@ Configured in the Controller screen (later also any Terminal with Configure perm
 
 ### 8.1 Item keys
 - `ItemKey` = `Item` + `DataComponentPatch`, immutable, cached hash. Counts are `long`.
-- Same pattern for `FluidKey`, and `ChemicalKey` in Mekanism compat.
+- Same pattern for `FluidKey`. `ChemicalKey` is the chemical's registry id only (Mekanism 10.7 chemicals carry no extra data); it lives in `storage/` and needs no Mekanism class, so storage, saving and transactions work without Mekanism. Everything that needs Mekanism goes through `ChemicalBridge`, installed by `compat.mekanism` (a no-op bridge otherwise).
 
 ### 8.2 Persistence (important)
 - Storage Server items hold **only a UUID** in a data component. Contents live in a `SavedData` (on the overworld) keyed by UUID.
@@ -327,6 +332,8 @@ Storage Racks have a **storage priority** (−99..99, default 0, set in the rack
 | Item Storage T1–T4 idle | 2 / 4 / 8 / 16 FE/t |
 | Fluid Storage T1–T4 | 64 / 256 / 1,024 / 4,096 buckets, 63 types |
 | Fluid Storage T1–T4 idle | 2 / 4 / 8 / 16 FE/t |
+| Chemical Storage T1–T4 (Mekanism) | 64 / 256 / 1,024 / 4,096 buckets (×1,000 mB), 63 types; idle 2 / 4 / 8 / 16 FE/t |
+| Machine Rack chemical tank / retry after a missing chemical | 16,000 mB / 100 ticks |
 | Storage Rack idle / ports | 4 FE/t (+ its servers) / 1 |
 | Terminal idle / ports | 4 FE/t / 1 |
 | Battery Module T1–T3 | 1M / 4M / 16M FE |
@@ -340,7 +347,7 @@ Storage Racks have a **storage priority** (−99..99, default 0, set in the rack
 | Job list sync / job return retry | every 20 ticks / 40 ticks |
 | Interface export interval | 10 ticks, backoff to 100 when idle |
 | Interface Rack idle / ports | 8 FE/t / 1 |
-| Interface fluid buffer | 16,000 mB |
+| Interface fluid / chemical buffer | 16,000 mB / 16,000 mB |
 | Interface export per slot | 64 items (at most a stack) / 4,000 mB |
 | Terminal sync rate | every 5 ticks (4 Hz) |
 | Security Rack idle / ports | 8 FE/t / 0 |
@@ -367,6 +374,7 @@ Pack makers also get: server-type allow/deny list, global energy multiplier, glo
 - **Required:** NeoForge only.
 - **Optional (soft):** Mekanism (machine servers + chemical storage), JEI/EMI (recipe display + pattern encoding transfer), Jade/WTHIT (status tooltips).
 - Every integration lives in `compat.<modid>`, guarded by `ModList.isLoaded`, with `compileOnly` dependencies.
+- **Mekanism (Phase 10, built against 10.7.19 for 1.21.1; `mods.toml` optional dependency `[10.7.19,10.8)`):** compiles against the API jar only; dev runs and GameTests load the full mod unless `-PwithoutMekanism` (CI runs the GameTests both ways). `compat.mekanism.MekanismCompat.init` installs the `ChemicalBridge`, registers the four handlers (§7.3), the Interface Rack's chemical handler and the Mekanism GameTests (through `RegisterGameTestsEvent`, since NeoForge loads every `@GameTestHolder` class). Mekanism's chemical capability (`mekanism:chemical_handler`) is not in its API jar; the same capability is created by name (capabilities are cached by name and type). Chemicals: storage servers (§3.2), Interface Rack import/export (§14.3), a Terminal Chemicals tab (fill/pour Mekanism chemical tank items; a tank item moves at most its rate, 1,000 mB for a basic one, per click), Machine Rack tanks (§7.3).
 - Blocks/items are **always registered** (registries must match between client and server). Mod-dependent items (e.g. Chemical Storage Server) are hidden from creative tabs / JEI and have no recipe when the mod is absent.
 - **Not supported:** Create.
 
@@ -425,8 +433,8 @@ rackmount/
 - **Planner** threads read immutable snapshots only.
 
 ### 14.3 Interface Rack I/O (the only world-facing logistics)
-- **Import:** the Interface exposes `IItemHandler` (9 slots, insert only) and `IFluidHandler` (one fluid at a time, `fluidBufferMb`, fill only) on every side. Inserts go into a small **main-thread buffer** so the capability can answer synchronously without asking the network thread. While the rack is online its buffer is taken out whole and sent to the network (a transfer, §8.3 "up to"); what storage does not take comes back to the buffer, past its size if need be (an overflow list; the item handler refuses inserts until it is empty). An import that stores nothing backs off like an idle export. Items still in the buffer at save time are saved with the Interface Rack and re-sent on load; if the rack is broken, they drop as items; buffered fluid goes back to the network if it runs, otherwise it is lost (logged). They are never discarded otherwise.
-- **Export:** 9 export slots, each an item or fluid filter with an amount and a mode: **Keep N** (fill the faced inventory up to N of that item/fluid) or **Push all** (send everything that fits). Every export interval the main thread works out per slot how much the faced inventory should get and can take (simulated; at most `exportItems` / `exportMb` per slot), the network takes that out of storage, and the main thread inserts it. Whatever the target refuses by then goes back to storage (rollback); what storage cannot take back goes into the rack's buffer. Interval + idle backoff per §11.
+- **Import:** the Interface exposes `IItemHandler` (9 slots, insert only), `IFluidHandler` (one fluid at a time, `fluidBufferMb`, fill only) and, with Mekanism, a chemical handler (one chemical at a time, `chemicalBufferMb`, insert only) on every side. Inserts go into a small **main-thread buffer** so the capability can answer synchronously without asking the network thread. While the rack is online its buffer is taken out whole and sent to the network (a transfer, §8.3 "up to"); what storage does not take comes back to the buffer, past its size if need be (an overflow list; the item handler refuses inserts until it is empty). An import that stores nothing backs off like an idle export. Items still in the buffer at save time are saved with the Interface Rack and re-sent on load; if the rack is broken, they drop as items; buffered fluid goes back to the network if it runs, otherwise it is lost (logged). They are never discarded otherwise.
+- **Export:** 9 export slots, each an item, fluid or chemical filter with an amount and a mode (a slot in "contents" mode exports what its filter item holds: its fluid, or else its chemical, e.g. a Mekanism chemical tank): **Keep N** (fill the faced inventory up to N of that item/fluid) or **Push all** (send everything that fits). Every export interval the main thread works out per slot how much the faced inventory should get and can take (simulated; at most `exportItems` / `exportMb` per slot), the network takes that out of storage, and the main thread inserts it. Whatever the target refuses by then goes back to storage (rollback); what storage cannot take back goes into the rack's buffer. Interval + idle backoff per §11.
 - **In transit:** a transfer's items are out of the buffer (or storage) before it is sent and are put somewhere by whichever of its callbacks runs (done or network stopped), so they are never in two places. A crash between taking them out and the callback loses at most that transfer, never duplicates it.
 
 ### 14.4 Client sync
@@ -557,6 +565,9 @@ Read docs/DESIGN.md before making changes. It is the source of truth.
 | 2026-12-20 | Phase 9: starting a job takes all its inputs out of storage at once into a job buffer saved with the job (instead of reservations held across restarts). Memory per job counts what a job holds plus what its remaining crafts make. |
 | 2026-12-20 | Phase 9: patterns target server types only (crafting patterns target the crafting handler); Group targets and Interface Rack external processing are left for later. Pattern outputs come from the recipe, looked up by the Pattern Terminal. |
 | 2026-12-20 | Phase 9: crafting packets carry protocol version 4; Pattern Terminal is its own block (Terminal block entity) and menu type. |
+| 2026-12-20 | Phase 10: chemicals are network storage: Chemical Storage Servers T1–T4, Interface Rack import/export and a Terminal Chemicals tab. A Machine Rack using chemicals has its own tank the network keeps filled; an operation takes items and chemical in one step. Per-tick chemical use costs per-tick amount × ticks per operation, like Mekanism. |
+| 2026-12-20 | Phase 10: Mekanism handlers cover the ore chain up to 4x (enricher, crusher, energized smelter, purifier, injector, compressor, infuser) plus combiner and precision sawmill (byproduct by chance, rolled when applied; seeded per-rack RNG dropped). `ChemicalKey` is a chemical id outside `compat`, with a `ChemicalBridge` interface, so storage needs no Mekanism classes. |
+| 2026-12-20 | Phase 10: build against Mekanism 10.7.19's API (`compileOnly`); dev runs and GameTests load Mekanism unless `-PwithoutMekanism`, and CI runs the GameTests with and without it. Packet protocol version 5 (chemical lists in Terminal contents). The Terminal shows icon tabs when Mekanism is present (four tabs do not fit as words). |
 | 2026-12-20 | Phase 8: BUILD is judged per connected component on every rebuild (core `NetworkIndex.Access`): unauthorized blocks are walls, and a second Security Rack is excluded the same way, so a network never has two rulers and no block is in two networks. |
 
 ---
@@ -567,4 +578,4 @@ Read docs/DESIGN.md before making changes. It is the source of truth.
 2. Upgrades on Machine Servers: carry over Mekanism upgrade items, or own speed/energy modules?
 3. Offline/unloaded processing: keep "pause" forever, or add capped catch-up in a later version?
 4. Visual style of racks (blinking LEDs per installed server, status colors).
-5. Mekanism on 1.21.1 [VERIFY]: confirm whether it uses one unified Chemical type (affects §7.3 handlers and Chemical Storage) and whether it still uses Joules or FE internally (affects §6.1). (Phase 10)
+5. ~~Mekanism on 1.21.1~~ Answered in Phase 10: Mekanism 10.7 has one unified `Chemical` type (`mekanism.api.chemical`, one registry and one `mekanism:chemical_handler` capability) and still counts energy in Joules (2.5 J = 1 FE by default); see §6.1, §7.3, §12.

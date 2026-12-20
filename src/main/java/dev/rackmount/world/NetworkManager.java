@@ -26,6 +26,7 @@ import dev.rackmount.content.blockentity.AccessPointRackBlockEntity;
 import dev.rackmount.content.blockentity.SecurityRackBlockEntity;
 import dev.rackmount.core.security.Permission;
 import dev.rackmount.core.security.SecurityPolicy;
+import dev.rackmount.storage.ChemicalKey;
 import dev.rackmount.storage.FluidKey;
 import java.util.UUID;
 import java.util.ArrayDeque;
@@ -373,8 +374,9 @@ public final class NetworkManager {
     }
 
     /** A Machine Rack was broken: it leaves its group and its network forgets it now. */
-    public void machineRemoved(BlockPos pos) {
+    public void machineRemoved(BlockPos pos, Map<ChemicalKey, Long> tank) {
         requireMainThread(level);
+        storeOrLose(pos, Transit.ofFluids(Map.of(), tank), "Machine Rack");
         NetworkIndex.Network<BlockPos> n = index.networkAt(pos);
         if (n != null && !n.topology().controllers().isEmpty()) {
             NetworkKey key = new NetworkKey(level.dimension(), n.topology().controllers().get(0));
@@ -588,25 +590,42 @@ public final class NetworkManager {
      * An Interface Rack was broken (its items already dropped): its buffered fluid goes back to the
      * network if it runs; fluid cannot be dropped, so otherwise it is logged as lost.
      */
-    public void interfaceRemoved(BlockPos pos, Map<FluidKey, Long> fluids) {
+    public void interfaceRemoved(BlockPos pos, Map<FluidKey, Long> fluids, Map<ChemicalKey, Long> chemicals) {
         requireMainThread(level);
-        if (fluids.isEmpty()) {
+        Transit t = Transit.ofFluids(fluids, chemicals);
+        if (t.isEmpty()) {
             return;
         }
         Running r = runningAt(pos);
         RuntimeService service = RuntimeService.current(level.getServer());
         if (r == null || service == null) {
-            fluids.forEach((k, v) -> LOGGER.warn("Interface Rack at {} broken outside a running network: {} mB of {} lost",
-                    pos, v, k));
+            LOGGER.warn("Interface Rack at {} broken outside a running network: lost {} {}", pos, t.fluids(), t.chemicals());
             return;
         }
         BlockPos at = pos.immutable();
-        Map<FluidKey, Long> copy = Map.copyOf(fluids);
-        service.transfer(r.host, n -> {
-            Map<FluidKey, Long> left = new HashMap<>();
-            copy.forEach((k, v) -> left.put(k, v - n.accessibleFluids().map(st -> StorageOps.insertUpTo(st, k, v)).orElse(0L)));
-            return left;
-        }, left -> InterfaceWork.toBuffer(level, at, Map.of(), left), () -> InterfaceWork.toBuffer(level, at, Map.of(), copy));
+        service.transfer(r.host, t::storeInto, left -> InterfaceWork.toBuffer(level, at, left),
+                () -> InterfaceWork.toBuffer(level, at, t));
+    }
+
+    /**
+     * What a broken rack held that cannot be dropped (chemicals, fluids): into its network's storage;
+     * what does not fit, or has no running network, is logged as lost.
+     */
+    private void storeOrLose(BlockPos pos, Transit t, String what) {
+        if (t.isEmpty()) {
+            return;
+        }
+        Running r = runningAt(pos);
+        RuntimeService service = RuntimeService.current(level.getServer());
+        if (r == null || service == null) {
+            LOGGER.warn("{} at {} broken outside a running network: lost {} {}", what, pos, t.fluids(), t.chemicals());
+            return;
+        }
+        service.transfer(r.host, t::storeInto, left -> {
+            if (!left.isEmpty()) {
+                LOGGER.warn("{} at {} broken: storage is full, lost {} {}", what, pos, left.fluids(), left.chemicals());
+            }
+        }, () -> LOGGER.warn("{} at {} broken: network stopped, lost {} {}", what, pos, t.fluids(), t.chemicals()));
     }
 
     /** Interface imports and exports in transit on the network at {@code controller} (tests). */

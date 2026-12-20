@@ -3,6 +3,7 @@ package dev.rackmount.client;
 import dev.rackmount.content.blockentity.InterfaceRackBlockEntity.Stock;
 import dev.rackmount.content.menu.InterfaceRackMenu;
 import dev.rackmount.packet.InterfaceStockPayload;
+import dev.rackmount.storage.ChemicalBridge;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -93,15 +94,16 @@ public final class InterfaceRackScreen extends AbstractContainerScreen<Interface
     private void refreshControls() {
         boolean on = selected >= 0;
         modeButton.visible = on;
-        kindButton.visible = on && Stock.fluidIn(menu.filter(Math.max(0, selected))).isPresent();
+        kindButton.visible = on && Stock.holdsContents(menu.filter(Math.max(0, selected)));
         amountBox.visible = on && !menu.pushAll(Math.max(0, selected));
         if (!on) {
             return;
         }
         modeButton.setMessage(Component.translatable(menu.pushAll(selected)
                 ? "gui.rackmount.interface.push_all" : "gui.rackmount.interface.keep"));
-        kindButton.setMessage(Component.translatable(menu.fluid(selected)
-                ? "gui.rackmount.interface.fluid" : "gui.rackmount.interface.item"));
+        kindButton.setMessage(Component.translatable(!menu.fluid(selected) ? "gui.rackmount.interface.item"
+                : Stock.fluidIn(menu.filter(selected)).isPresent() ? "gui.rackmount.interface.fluid"
+                : "gui.rackmount.interface.chemical"));
         int amount = menu.amount(selected);
         if (amount != shownAmount && !amountBox.isFocused()) {
             shownAmount = amount;
@@ -138,10 +140,13 @@ public final class InterfaceRackScreen extends AbstractContainerScreen<Interface
         super.renderLabels(g, mouseX, mouseY);
         g.drawString(font, Component.translatable("gui.rackmount.interface.import"), 8, 18, Panels.TEXT, false);
         Fluid fluid = menu.bufferedFluid();
-        if (fluid != null) {
-            Component text = Component.translatable("gui.rackmount.interface.fluid_buffer",
-                    Panels.compact(menu.bufferedFluidAmount()), new FluidStack(fluid, 1).getHoverName());
-            g.drawString(font, text, imageWidth - 8 - font.width(text), 18, Panels.TEXT, false);
+        Component buffered = fluid != null
+                ? Component.translatable("gui.rackmount.interface.fluid_buffer",
+                        Panels.compact(menu.bufferedFluidAmount()), new FluidStack(fluid, 1).getHoverName())
+                : menu.bufferedChemical().map(k -> (Component) Component.translatable("gui.rackmount.interface.fluid_buffer",
+                        Panels.compact(menu.bufferedChemicalAmount()), ChemicalBridge.get().name(k))).orElse(null);
+        if (buffered != null) {
+            g.drawString(font, buffered, imageWidth - 8 - font.width(buffered), 18, Panels.TEXT, false);
         }
         g.drawString(font, Component.translatable("gui.rackmount.interface.export"), 8, InterfaceRackMenu.STOCK_Y - 10,
                 Panels.TEXT, false);

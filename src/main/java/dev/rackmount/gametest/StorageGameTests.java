@@ -46,7 +46,6 @@ import net.minecraft.world.level.material.Fluids;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.network.payload.AdvancedOpenScreenPayload;
-import net.neoforged.neoforge.network.registration.ChannelAttributes;
 
 /**
  * Phase 5 acceptance tests (DESIGN.md §15): insert/extract through a Terminal, contents kept by
@@ -93,7 +92,7 @@ public final class StorageGameTests {
     }
 
     private static ItemStack server(StorageKind<?> kind, int tier) {
-        int index = (kind == StorageKind.FLUID ? 4 : 0) + tier - 1;
+        int index = (kind == StorageKind.FLUID ? 4 : kind == StorageKind.CHEMICAL ? 8 : 0) + tier - 1;
         return new ItemStack(RackmountItems.STORAGE_SERVERS.get(index).get());
     }
 
@@ -114,7 +113,7 @@ public final class StorageGameTests {
         p.moveTo(at.getX() + 0.5, at.getY() + 1, at.getZ() + 0.5);
         p.getInventory().clearContent();
         // The mock connection never negotiated mod channels: allow the ones a Terminal sends.
-        ChannelAttributes.getOrCreateAdHocChannels(p.connection.getConnection()).addAll(List.of(
+        MockPlayers.allow(p, List.of(
                 AdvancedOpenScreenPayload.TYPE.id(), TerminalContentsPayload.TYPE.id()));
         return p;
     }
@@ -424,6 +423,37 @@ public final class StorageGameTests {
                 .thenWaitUntil(() -> h.assertTrue(rack(h, otherRack).slotState(0) == ServerSlotState.MOUNTED, "other copy never mounted"))
                 .thenWaitUntil(() -> there.expect(h, otherController, n -> available(n, emerald), v -> v == 12, "emeralds in the other network"))
                 .thenWaitUntil(() -> here.expect(h, CONTROLLER, n -> available(n, emerald), v -> v == 0, "emeralds left behind"))
+                .thenSucceed();
+    }
+
+    // ---- chemicals (DESIGN.md §12): storage itself needs no Mekanism ----------------------------------
+
+    /**
+     * A Chemical Storage Server mounts, stores chemicals by id and keeps them when it is taken out
+     * and put back, with or without Mekanism (this test runs in both CI runs).
+     */
+    @GameTest(template = "empty", batch = "storage5", timeoutTicks = 400)
+    public static void chemicalServerKeepsItsContents(GameTestHelper h) {
+        build(h, CONTROLLER);
+        dev.rackmount.storage.ChemicalKey gas = dev.rackmount.storage.ChemicalKey.of("rackmount:test_gas");
+        Probe<Long> probe = new Probe<>();
+        Function<RackNetwork, Long> gasStored = n -> n.accessibleChemicals().map(c -> c.available(gas)).orElse(-1L);
+        ItemStack[] server = new ItemStack[1];
+        h.startSequence()
+                .thenWaitUntil(() -> online(h, CONTROLLER))
+                .thenExecute(() -> rack(h, RACK).slots().setItem(0, server(StorageKind.CHEMICAL, 1)))
+                .thenWaitUntil(() -> h.assertTrue(rack(h, RACK).slotState(0) == ServerSlotState.MOUNTED, "chemical server not mounted"))
+                .thenExecute(() -> service(h).query(host(h, CONTROLLER), n -> n.accessibleChemicals().map(c -> {
+                    var tx = c.begin();
+                    long moved = tx.reserveInsertUpTo(gas, 700).commit();
+                    tx.commit();
+                    return moved;
+                }).orElse(0L)))
+                .thenWaitUntil(() -> probe.expect(h, CONTROLLER, gasStored, v -> v == 700, "700 mB stored"))
+                .thenExecute(() -> server[0] = rack(h, RACK).slots().removeItemNoUpdate(0))
+                .thenWaitUntil(() -> probe.expect(h, CONTROLLER, gasStored, v -> v == 0, "gas still accessible"))
+                .thenExecute(() -> rack(h, RACK).slots().setItem(0, server[0]))
+                .thenWaitUntil(() -> probe.expect(h, CONTROLLER, gasStored, v -> v == 700, "gas came back"))
                 .thenSucceed();
     }
 

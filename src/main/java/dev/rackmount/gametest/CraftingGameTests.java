@@ -46,7 +46,6 @@ import net.minecraft.world.phys.AABB;
 import net.neoforged.neoforge.gametest.GameTestHolder;
 import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
 import net.neoforged.neoforge.network.payload.AdvancedOpenScreenPayload;
-import net.neoforged.neoforge.network.registration.ChannelAttributes;
 
 /**
  * Phase 9 acceptance tests (DESIGN.md §15): a multi-step craft completes, cancel returns
@@ -188,7 +187,7 @@ public final class CraftingGameTests {
         ServerPlayer p = h.makeMockServerPlayerInLevel();
         BlockPos at = h.absolutePos(TERMINAL);
         p.moveTo(at.getX() + 0.5, at.getY() + 1, at.getZ() + 0.5);
-        ChannelAttributes.getOrCreateAdHocChannels(p.connection.getConnection()).addAll(List.of(
+        MockPlayers.allow(p, List.of(
                 AdvancedOpenScreenPayload.TYPE.id(), TerminalContentsPayload.TYPE.id(), CraftingPayloads.Craftables.TYPE.id(),
                 CraftingPayloads.Preview.TYPE.id(), CraftingPayloads.Jobs.TYPE.id()));
         return p;

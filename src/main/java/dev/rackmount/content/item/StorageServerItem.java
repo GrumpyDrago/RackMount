@@ -41,20 +41,34 @@ public final class StorageServerItem extends Item {
 
     /** Capacity in items or mB, from config. */
     public long capacity() {
-        return kind == StorageKind.FLUID
-                ? RackmountConfig.FLUID_STORAGE_BUCKETS[tier - 1].get() * 1_000L
-                : RackmountConfig.ITEM_STORAGE_CAPACITY[tier - 1].get();
+        if (kind == StorageKind.FLUID) {
+            return RackmountConfig.FLUID_STORAGE_BUCKETS[tier - 1].get() * 1_000L;
+        }
+        if (kind == StorageKind.CHEMICAL) {
+            return RackmountConfig.CHEMICAL_STORAGE_BUCKETS[tier - 1].get() * 1_000L;
+        }
+        return RackmountConfig.ITEM_STORAGE_CAPACITY[tier - 1].get();
     }
 
     public int typeLimit() {
-        return kind == StorageKind.FLUID ? RackmountConfig.FLUID_TYPE_LIMIT.get() : RackmountConfig.ITEM_TYPE_LIMIT.get();
+        if (kind == StorageKind.FLUID) {
+            return RackmountConfig.FLUID_TYPE_LIMIT.get();
+        }
+        if (kind == StorageKind.CHEMICAL) {
+            return RackmountConfig.CHEMICAL_TYPE_LIMIT.get();
+        }
+        return RackmountConfig.ITEM_TYPE_LIMIT.get();
     }
 
     /** Draw while installed in a Storage Rack. */
     public long idleDraw() {
-        return kind == StorageKind.FLUID
-                ? RackmountConfig.FLUID_STORAGE_IDLE[tier - 1].get()
-                : RackmountConfig.ITEM_STORAGE_IDLE[tier - 1].get();
+        if (kind == StorageKind.FLUID) {
+            return RackmountConfig.FLUID_STORAGE_IDLE[tier - 1].get();
+        }
+        if (kind == StorageKind.CHEMICAL) {
+            return RackmountConfig.CHEMICAL_STORAGE_IDLE[tier - 1].get();
+        }
+        return RackmountConfig.ITEM_STORAGE_IDLE[tier - 1].get();
     }
 
     public static Optional<UUID> id(ItemStack stack) {
@@ -74,7 +88,13 @@ public final class StorageServerItem extends Item {
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
         if (RackmountConfig.SPEC.isLoaded()) {
-            if (kind == StorageKind.FLUID) {
+            if (kind == StorageKind.CHEMICAL) {
+                tooltip.add(Component.translatable("tooltip.rackmount.chemical_storage",
+                        String.format("%,d", capacity() / 1_000L), typeLimit()).withStyle(ChatFormatting.GRAY));
+                if (!dev.rackmount.storage.ChemicalBridge.get().present()) {
+                    tooltip.add(Component.translatable("tooltip.rackmount.needs_mekanism").withStyle(ChatFormatting.RED));
+                }
+            } else if (kind == StorageKind.FLUID) {
                 tooltip.add(Component.translatable("tooltip.rackmount.fluid_storage",
                         String.format("%,d", capacity() / 1_000L), typeLimit()).withStyle(ChatFormatting.GRAY));
             } else {
