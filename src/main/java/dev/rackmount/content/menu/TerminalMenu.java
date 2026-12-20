@@ -169,6 +169,9 @@ public final class TerminalMenu extends AbstractContainerMenu {
 
     @Override
     public boolean stillValid(Player player) {
+        if (session != null && session.isWireless()) {
+            return session.isOpen(); // the network ends it out of range (TerminalHub)
+        }
         return stillValid(access, player, RackmountBlocks.TERMINAL.get());
     }
 }

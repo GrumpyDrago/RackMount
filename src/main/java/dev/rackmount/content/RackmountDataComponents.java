@@ -43,6 +43,24 @@ public final class RackmountDataComponents {
                     b -> b.persistent(net.minecraft.core.GlobalPos.CODEC).networkSynchronized(
                             net.minecraft.core.GlobalPos.STREAM_CODEC));
 
+    /** Access Card: the player it is bound to (none: blank card). DESIGN.md §10. */
+    public static final DeferredHolder<DataComponentType<?>, DataComponentType<dev.rackmount.security.CardHolder>> CARD_HOLDER =
+            COMPONENTS.registerComponentType("card_holder",
+                    b -> b.persistent(dev.rackmount.security.CardHolder.CODEC)
+                            .networkSynchronized(dev.rackmount.security.CardHolder.STREAM_CODEC));
+
+    /** Access Card: permission mask ({@code dev.rackmount.core.security.Permission#bit}). */
+    public static final DeferredHolder<DataComponentType<?>, DataComponentType<Integer>> CARD_PERMISSIONS =
+            COMPONENTS.registerComponentType("card_permissions",
+                    b -> b.persistent(com.mojang.serialization.Codec.INT).networkSynchronized(
+                            net.minecraft.network.codec.ByteBufCodecs.VAR_INT));
+
+    /** Wireless Terminal: the Controller of the network it is linked to. */
+    public static final DeferredHolder<DataComponentType<?>, DataComponentType<net.minecraft.core.GlobalPos>> WIRELESS_LINK =
+            COMPONENTS.registerComponentType("wireless_link",
+                    b -> b.persistent(net.minecraft.core.GlobalPos.CODEC).networkSynchronized(
+                            net.minecraft.core.GlobalPos.STREAM_CODEC));
+
     private RackmountDataComponents() {
     }
 }

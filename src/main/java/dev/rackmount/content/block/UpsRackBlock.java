@@ -48,6 +48,10 @@ public final class UpsRackBlock extends Block implements EntityBlock, NetworkBlo
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
         if (level instanceof ServerLevel serverLevel && level.getBlockEntity(pos) instanceof UpsRackBlockEntity ups) {
+            if (player instanceof net.minecraft.server.level.ServerPlayer sp
+                    && NetworkManager.get(serverLevel).denied(sp, pos, dev.rackmount.core.security.Permission.CONFIGURE)) {
+                return ItemInteractionResult.CONSUME;
+            }
             if (ups.insert(stack)) {
                 stack.consume(1, player);
                 NetworkManager.get(serverLevel).markPowerDirty(pos);
@@ -62,7 +66,8 @@ public final class UpsRackBlock extends Block implements EntityBlock, NetworkBlo
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hit) {
         if (level instanceof ServerLevel serverLevel && level.getBlockEntity(pos) instanceof UpsRackBlockEntity ups) {
-            if (player.isShiftKeyDown()) {
+            if (player.isShiftKeyDown() && !(player instanceof net.minecraft.server.level.ServerPlayer sp
+                    && NetworkManager.get(serverLevel).denied(sp, pos, dev.rackmount.core.security.Permission.CONFIGURE))) {
                 ItemStack removed = ups.removeLast();
                 if (!removed.isEmpty()) {
                     NetworkManager.get(serverLevel).capacityRemoved(pos, UpsRackBlockEntity.capacityOf(removed));

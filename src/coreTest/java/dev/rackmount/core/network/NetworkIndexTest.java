@@ -2,6 +2,8 @@ package dev.rackmount.core.network;
 
 import static dev.rackmount.core.network.Grid.p;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -131,5 +133,101 @@ class NetworkIndexTest {
         assertEquals(1, r.removed().size());
         assertEquals(0, r.added().size());
         assertEquals(0, index.networks().size());
+    }
+
+    // ---- access (DESIGN.md §10, BUILD) -----------------------------------------------------------
+
+    /** Leaves out whatever is in {@code denied}; the set can change between rebuilds. */
+    final Set<Grid.Pos> denied = new HashSet<>();
+    final NetworkIndex.Access<Grid.Pos> access = component -> {
+        Set<Grid.Pos> out = new HashSet<>(denied);
+        out.retainAll(component.nodes());
+        return out;
+    };
+
+    @Test
+    void excludedBlocksStayOutAndSplitTheRest() {
+        Grid g = new Grid().put(p(0), NodeKind.CONTROLLER).cables(1, 9, NodeColor.NONE);
+        denied.add(p(5));
+        NetworkIndex.Result<Grid.Pos> r = index.rebuild(range(0, 9), g, 1000, access);
+        assertNull(index.networkAt(p(5)));
+        assertTrue(index.isExcluded(p(5)));
+        assertEquals(Set.of(p(5)), r.excluded());
+        assertEquals(5, index.networkAt(p(0)).topology().size());
+        assertEquals(Topology.Status.ONLINE, index.networkAt(p(0)).topology().status());
+        assertEquals(Topology.Status.NO_CONTROLLER, index.networkAt(p(9)).topology().status());
+        assertEquals(2, index.networks().size());
+    }
+
+    @Test
+    void anExcludedRackDoesNotJoinButTheNetworkStillWorks() {
+        Grid g = new Grid().put(p(0), NodeKind.CONTROLLER).put(p(1), NodeKind.RACK).put(p(2), NodeKind.RACK);
+        denied.add(p(2));
+        index.rebuild(range(0, 2), g, 1000, access);
+        assertEquals(2, index.networkAt(p(0)).topology().size());
+        assertEquals(1, index.networkAt(p(0)).topology().count(NodeKind.RACK));
+        assertNull(index.networkAt(p(2)));
+    }
+
+    /** Granting access later (e.g. a card added) only needs a rebuild of any part of the component. */
+    @Test
+    void changedAccessIsAppliedWhenAnyPartIsRebuilt() {
+        Grid g = new Grid().put(p(0), NodeKind.CONTROLLER).cables(1, 9, NodeColor.NONE);
+        denied.add(p(5));
+        index.rebuild(range(0, 9), g, 1000, access);
+        long farId = index.networkAt(p(9)).id();
+
+        denied.clear();
+        NetworkIndex.Result<Grid.Pos> r = index.rebuild(Set.of(p(0)), g, 1000, access);
+        assertFalse(index.isExcluded(p(5)));
+        assertSame(index.networkAt(p(0)), index.networkAt(p(9)));
+        assertEquals(10, index.networkAt(p(0)).topology().size());
+        assertTrue(r.removed().stream().anyMatch(n -> n.id() == farId), "the split-off part is rebuilt too");
+        assertEquals(1, index.networks().size());
+
+        // And taken away again: rebuilding from the far end judges the whole component.
+        denied.add(p(5));
+        index.rebuild(Set.of(p(9)), g, 1000, access);
+        assertNull(index.networkAt(p(5)));
+        assertEquals(2, index.networks().size());
+        assertEquals(5, index.networkAt(p(0)).topology().size());
+    }
+
+    @Test
+    void removingAnExcludedBlockForgetsIt() {
+        Grid g = new Grid().put(p(0), NodeKind.CONTROLLER).cables(1, 3, NodeColor.NONE);
+        denied.add(p(3));
+        index.rebuild(range(0, 3), g, 1000, access);
+        assertTrue(index.isExcluded(p(3)));
+        g.remove(p(3));
+        index.rebuild(Set.of(p(3)), g, 1000, access);
+        assertFalse(index.isExcluded(p(3)));
+        assertEquals(3, index.networkAt(p(0)).topology().size());
+    }
+
+    /** No node ever belongs to two networks, whatever the exclusions do. */
+    @Test
+    void everyNodeBelongsToOneNetwork() {
+        Grid g = new Grid().put(p(0), NodeKind.CONTROLLER).cables(1, 30, NodeColor.NONE);
+        java.util.Random random = new java.util.Random(8);
+        index.rebuild(range(0, 30), g, 1000, access);
+        for (int round = 0; round < 200; round++) {
+            denied.clear();
+            for (int i = 0; i < 3; i++) {
+                denied.add(p(random.nextInt(31)));
+            }
+            index.rebuild(Set.of(p(random.nextInt(31))), g, 1000, access);
+            java.util.Map<Grid.Pos, Long> owner = new java.util.HashMap<>();
+            for (NetworkIndex.Network<Grid.Pos> n : index.networks()) {
+                for (Grid.Pos pos : n.topology().nodes()) {
+                    assertNull(owner.put(pos, n.id()), "node in two networks: " + pos);
+                    assertSame(n, index.networkAt(pos));
+                    assertFalse(denied.contains(pos), "denied node joined: " + pos);
+                }
+            }
+            for (int x = 0; x <= 30; x++) {
+                assertEquals(!owner.containsKey(p(x)), index.isExcluded(p(x)), "x=" + x);
+            }
+        }
     }
 }

@@ -86,6 +86,12 @@ public final class NetworkToolItem extends Item {
             return InteractionResult.SUCCESS;
         }
         BlockPos pos = context.getClickedPos();
+        // Reading a Controller's power needs VIEW; everything else changes settings.
+        dev.rackmount.core.security.Permission needed = mode(stack) != MODE_LINK && state.getBlock() instanceof ControllerBlock
+                ? dev.rackmount.core.security.Permission.VIEW : dev.rackmount.core.security.Permission.CONFIGURE;
+        if (player instanceof net.minecraft.server.level.ServerPlayer sp && NetworkManager.get(level).denied(sp, pos, needed)) {
+            return InteractionResult.CONSUME;
+        }
         if (mode(stack) == MODE_LINK) {
             link(stack, level, player, pos);
             return InteractionResult.CONSUME;

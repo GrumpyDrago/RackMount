@@ -36,6 +36,9 @@ public final class NetworkEvents {
         gameBus.addListener((net.neoforged.neoforge.event.AddReloadListenerEvent e) ->
                 e.addListener(new dev.rackmount.data.ServerTypes.Loader()));
         gameBus.addListener(NetworkEvents::onDatapackSync);
+        // Last, and only if no one cancelled it: the block really stays (DESIGN.md §10, BUILD).
+        gameBus.addListener(net.neoforged.bus.api.EventPriority.LOWEST, false,
+                net.neoforged.neoforge.event.level.BlockEvent.EntityPlaceEvent.class, NetworkEvents::onPlace);
         gameBus.addListener((net.neoforged.neoforge.event.server.ServerStartedEvent e) ->
                 dev.rackmount.data.ServerTypes.refresh()); // the config is loaded now: apply its allow/deny lists
     }
@@ -94,6 +97,20 @@ public final class NetworkEvents {
 
     /** Set only in the gameTestServer run (build.gradle); see {@link RuntimeService#paceForTests}. */
     private static final boolean PACE_TESTS = Boolean.getBoolean("rackmount.gametest.pace");
+
+    private static void onPlace(net.neoforged.neoforge.event.level.BlockEvent.EntityPlaceEvent event) {
+        if (!(event.getLevel() instanceof ServerLevel level) || event.getEntity() == null) {
+            return;
+        }
+        java.util.List<net.neoforged.neoforge.common.util.BlockSnapshot> placed =
+                event instanceof net.neoforged.neoforge.event.level.BlockEvent.EntityMultiPlaceEvent multi
+                        ? multi.getReplacedBlockSnapshots() : java.util.List.of(event.getBlockSnapshot());
+        for (var snapshot : placed) {
+            if (level.getBlockState(snapshot.getPos()).getBlock() instanceof dev.rackmount.content.block.NetworkBlock) {
+                NetworkManager.get(level).placedBy(snapshot.getPos().immutable(), event.getEntity());
+            }
+        }
+    }
 
     private static void onLevelUnload(LevelEvent.Unload event) {
         if (event.getLevel() instanceof ServerLevel level) {

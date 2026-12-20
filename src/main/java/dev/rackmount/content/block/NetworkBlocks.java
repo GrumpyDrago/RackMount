@@ -23,6 +23,9 @@ final class NetworkBlocks {
     static void removed(BlockState state, Level level, BlockPos pos, BlockState newState) {
         if (!state.is(newState.getBlock()) && level instanceof ServerLevel serverLevel) {
             NetworkManager.get(serverLevel).markDirty(pos);
+            if (!(newState.getBlock() instanceof NetworkBlock)) {
+                dev.rackmount.world.Placers.get(serverLevel).remove(pos); // a recolored cable keeps its placer
+            }
         }
     }
 }

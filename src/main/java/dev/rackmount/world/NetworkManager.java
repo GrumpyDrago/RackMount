@@ -22,7 +22,12 @@ import dev.rackmount.core.processing.Machines;
 import dev.rackmount.core.runtime.NetworkHost;
 
 import com.mojang.logging.LogUtils;
+import dev.rackmount.content.blockentity.AccessPointRackBlockEntity;
+import dev.rackmount.content.blockentity.SecurityRackBlockEntity;
+import dev.rackmount.core.security.Permission;
+import dev.rackmount.core.security.SecurityPolicy;
 import dev.rackmount.storage.FluidKey;
+import java.util.UUID;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -106,6 +111,8 @@ public final class NetworkManager {
     }
 
     private final Map<BlockPos, Running> running = new HashMap<>();
+    /** Access rules per network id; cleared on every rebuild and security change. */
+    private final Map<Long, SecurityPolicy> policies = new HashMap<>();
     private RebuildScheduler<BlockPos> scheduler;
     private long floodFills;
 
@@ -196,7 +203,7 @@ public final class NetworkManager {
             }
             service.tick(r.host, now);
             r.storage.tick(level, service);
-            r.terminals.tick(service, now);
+            r.terminals.tick(this, service, now);
             r.machines.tick(level, service, now);
             r.interfaces.tick(level, service, now);
             showPower(r);
@@ -208,7 +215,12 @@ public final class NetworkManager {
         if (due.isEmpty()) {
             return;
         }
-        NetworkIndex.Result<BlockPos> result = index.rebuild(due, view, RackmountConfig.MAX_NETWORK_BLOCKS.get());
+        policies.clear();
+        NetworkIndex.Result<BlockPos> result = index.rebuild(due, view, RackmountConfig.MAX_NETWORK_BLOCKS.get(),
+                this::unauthorized);
+        for (BlockPos pos : result.excluded()) {
+            setRackStatus(pos, RackStatus.OFFLINE); // "stays disconnected" (DESIGN.md §10)
+        }
         floodFills += result.floodFills();
         for (NetworkIndex.Network<BlockPos> old : result.removed()) {
             for (BlockPos pos : old.topology().nodes()) {
@@ -367,6 +379,194 @@ public final class NetworkManager {
         if (r != null && service != null) {
             r.machines.removed(pos.immutable(), service);
         }
+    }
+
+    // ---- security (DESIGN.md §10) ---------------------------------------------------------------
+
+    /**
+     * Whether {@code player} may do {@code permission} on the network at {@code pos}. Blocks that are
+     * not part of a network have no rules. Server side only; clients only display.
+     */
+    public boolean allows(ServerPlayer player, BlockPos pos, Permission permission) {
+        requireMainThread(level);
+        if (RackmountConfig.OPS_BYPASS_SECURITY.get() && player.hasPermissions(2)) {
+            return true;
+        }
+        NetworkIndex.Network<BlockPos> n = index.networkAt(pos);
+        return n == null || policy(n).allows(player.getUUID(), permission);
+    }
+
+    /** Like {@link #allows}, but tells the player what is missing. Returns true if denied. */
+    public boolean denied(ServerPlayer player, BlockPos pos, Permission permission) {
+        if (allows(player, pos, permission)) {
+            return false;
+        }
+        player.displayClientMessage(net.minecraft.network.chat.Component.translatable("message.rackmount.security.denied",
+                net.minecraft.network.chat.Component.translatable("permission.rackmount." + permission.name().toLowerCase(java.util.Locale.ROOT))),
+                true);
+        return true;
+    }
+
+    /** The network's access rules (open if it has no Security Rack). */
+    public SecurityPolicy policyAt(BlockPos pos) {
+        requireMainThread(level);
+        NetworkIndex.Network<BlockPos> n = index.networkAt(pos);
+        return n == null ? SecurityPolicy.OPEN : policy(n);
+    }
+
+    /** Whether {@code pos} is a network block left out because its placer may not build there. */
+    public boolean isUnauthorized(BlockPos pos) {
+        requireMainThread(level);
+        return index.isExcluded(pos);
+    }
+
+    private SecurityPolicy policy(NetworkIndex.Network<BlockPos> n) {
+        return policies.computeIfAbsent(n.id(), id -> primarySecurity(n.topology())
+                .map(SecurityRackBlockEntity::policy).orElse(SecurityPolicy.OPEN));
+    }
+
+    /** The Security Rack that rules a component: the oldest one (one per network; DESIGN.md §3.1). */
+    private Optional<SecurityRackBlockEntity> primarySecurity(Topology<BlockPos> t) {
+        SecurityRackBlockEntity best = null;
+        for (BlockPos pos : t.positions(NodeKind.RACK)) {
+            if (level.getBlockEntity(pos) instanceof SecurityRackBlockEntity rack
+                    && (best == null || rack.addedAt() < best.addedAt()
+                    || (rack.addedAt() == best.addedAt() && pos.asLong() < best.getBlockPos().asLong()))) {
+                best = rack;
+            }
+        }
+        return Optional.ofNullable(best);
+    }
+
+    /**
+     * BUILD (DESIGN.md §10): the blocks of a whole component that may not join it: every Security
+     * Rack but the ruling one, and blocks whose recorded placer lacks BUILD. Blocks without a placer
+     * are authorized.
+     */
+    private Set<BlockPos> unauthorized(Topology<BlockPos> component) {
+        Optional<SecurityRackBlockEntity> primary = primarySecurity(component);
+        if (primary.isEmpty()) {
+            return Set.of();
+        }
+        BlockPos ruler = primary.get().getBlockPos();
+        SecurityPolicy policy = primary.get().policy();
+        Placers placers = Placers.get(level);
+        Set<BlockPos> out = new HashSet<>();
+        for (BlockPos pos : component.nodes()) {
+            if (pos.equals(ruler)) {
+                continue;
+            }
+            if (level.getBlockEntity(pos) instanceof SecurityRackBlockEntity) {
+                out.add(pos); // only one Security Rack per network
+                continue;
+            }
+            placers.placer(pos).ifPresent(placer -> {
+                if (!policy.allows(placer, Permission.BUILD) && !opBypass(placer)) {
+                    out.add(pos);
+                }
+            });
+        }
+        return out;
+    }
+
+    private boolean opBypass(UUID player) {
+        if (!RackmountConfig.OPS_BYPASS_SECURITY.get()) {
+            return false;
+        }
+        var server = level.getServer();
+        return server.getProfileCache() != null && server.getProfileCache().get(player)
+                .map(profile -> server.getPlayerList().isOp(profile)).orElse(false);
+    }
+
+    /** A Security Rack's owner or cards changed: rules and BUILD are judged again. */
+    public void securityChanged(BlockPos pos) {
+        requireMainThread(level);
+        policies.clear();
+        markDirty(pos);
+    }
+
+    /**
+     * Records who placed a network block (BUILD), and warns a player whose block will stay
+     * disconnected. Fake players are recorded as {@link Placers#FAKE_PLAYER} unless
+     * {@code allowFakePlayerBuild} is on, in which case they are not recorded (authorized).
+     */
+    public void placedBy(BlockPos pos, net.minecraft.world.entity.Entity entity) {
+        requireMainThread(level);
+        if (!(entity instanceof net.minecraft.world.entity.player.Player player)) {
+            return;
+        }
+        Placers placers = Placers.get(level);
+        if (player instanceof net.neoforged.neoforge.common.util.FakePlayer) {
+            if (!RackmountConfig.ALLOW_FAKE_PLAYER_BUILD.get()) {
+                placers.set(pos, Placers.FAKE_PLAYER);
+            }
+            return;
+        }
+        placers.set(pos, player.getUUID());
+        if (player instanceof ServerPlayer sp && !(RackmountConfig.OPS_BYPASS_SECURITY.get() && sp.hasPermissions(2))) {
+            for (net.minecraft.core.Direction d : net.minecraft.core.Direction.values()) {
+                NetworkIndex.Network<BlockPos> n = index.networkAt(pos.relative(d));
+                if (n != null && !policy(n).allows(player.getUUID(), Permission.BUILD)) {
+                    sp.displayClientMessage(net.minecraft.network.chat.Component.translatable(
+                            "message.rackmount.security.unauthorized_build"), true);
+                    return;
+                }
+            }
+        }
+    }
+
+    // ---- wireless (DESIGN.md §3.2) -------------------------------------------------------------------
+
+    /**
+     * Opens a Wireless Terminal session on the network of {@code controller}: the player must be in
+     * range of one of its powered Access Point Racks and have VIEW. The nearest Access Point is the
+     * session's anchor; the session follows the player to other Access Points and ends out of range.
+     */
+    public Optional<TerminalSession> openWireless(ServerPlayer player, BlockPos controller) {
+        requireMainThread(level);
+        Running r = running.get(controller);
+        if (r == null) {
+            player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
+                    "message.rackmount.wireless.not_running"), true);
+            return Optional.empty();
+        }
+        Optional<BlockPos> anchor = accessPointNear(r, player);
+        if (anchor.isEmpty()) {
+            player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
+                    "message.rackmount.wireless.out_of_range"), true);
+            return Optional.empty();
+        }
+        if (denied(player, anchor.get(), Permission.VIEW)) {
+            return Optional.empty();
+        }
+        TerminalSession s = r.terminals.open(player, anchor.get());
+        s.wireless = true;
+        return Optional.of(s);
+    }
+
+    /** The nearest powered Access Point Rack of {@code r} within range of {@code player}. */
+    Optional<BlockPos> accessPointNear(Running r, ServerPlayer player) {
+        if (player.level() != level) {
+            return Optional.empty();
+        }
+        double range = RackmountConfig.ACCESS_POINT_RANGE.get();
+        BlockPos best = null;
+        double bestDist = range * range;
+        for (BlockPos pos : r.topology.positions(NodeKind.RACK)) {
+            if (!(level.getBlockEntity(pos) instanceof AccessPointRackBlockEntity)) {
+                continue;
+            }
+            BlockState state = level.getBlockState(pos);
+            if (!state.hasProperty(RackStatus.PROPERTY) || state.getValue(RackStatus.PROPERTY) != RackStatus.ONLINE) {
+                continue;
+            }
+            double d = player.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5);
+            if (d <= bestDist) {
+                bestDist = d;
+                best = pos;
+            }
+        }
+        return Optional.ofNullable(best);
     }
 
     /** An Interface Rack's export settings changed. */

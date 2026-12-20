@@ -64,6 +64,9 @@ public final class ControllerBlock extends Block implements NetworkBlock {
         NetworkManager manager = NetworkManager.get(serverLevel);
         var key = manager.keyAt(pos);
         if (key.isPresent() && key.get().controller().equals(pos) && player instanceof net.minecraft.server.level.ServerPlayer sp) {
+            if (manager.denied(sp, pos, dev.rackmount.core.security.Permission.VIEW)) {
+                return InteractionResult.CONSUME;
+            }
             sp.openMenu(new net.minecraft.world.SimpleMenuProvider((id, inventory, p) ->
                     new dev.rackmount.content.menu.ControllerMenu(id, inventory, serverLevel, pos, key.get()), getName()), pos);
             return InteractionResult.CONSUME;

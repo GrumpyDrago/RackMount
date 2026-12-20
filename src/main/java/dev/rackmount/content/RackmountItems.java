@@ -47,6 +47,12 @@ public final class RackmountItems {
     public static final DeferredItem<BlockItem> TERMINAL = ITEMS.registerSimpleBlockItem(RackmountBlocks.TERMINAL);
     public static final DeferredItem<BlockItem> MACHINE_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.MACHINE_RACK);
     public static final DeferredItem<BlockItem> INTERFACE_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.INTERFACE_RACK);
+    public static final DeferredItem<BlockItem> SECURITY_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.SECURITY_RACK);
+    public static final DeferredItem<BlockItem> ACCESS_POINT_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.ACCESS_POINT_RACK);
+    public static final DeferredItem<dev.rackmount.content.item.AccessCardItem> ACCESS_CARD = ITEMS.registerItem("access_card",
+            dev.rackmount.content.item.AccessCardItem::new, new Item.Properties().stacksTo(16));
+    public static final DeferredItem<dev.rackmount.content.item.WirelessTerminalItem> WIRELESS_TERMINAL = ITEMS.registerItem(
+            "wireless_terminal", dev.rackmount.content.item.WirelessTerminalItem::new, new Item.Properties().stacksTo(1));
     /** One item for every machine; the {@code server_type} component says which (DESIGN.md §7.1). */
     public static final DeferredItem<MachineServerItem> MACHINE_SERVER = ITEMS.registerItem("machine_server",
             MachineServerItem::new, new Item.Properties().stacksTo(1));
@@ -88,6 +94,10 @@ public final class RackmountItems {
                         STORAGE_SERVERS.forEach(item -> output.accept(item.get()));
                         output.accept(MACHINE_RACK.get());
                         output.accept(INTERFACE_RACK.get());
+                        output.accept(SECURITY_RACK.get());
+                        output.accept(ACCESS_POINT_RACK.get());
+                        output.accept(ACCESS_CARD.get());
+                        output.accept(WIRELESS_TERMINAL.get());
                         // One Machine Server per loaded type (no recipes yet, DESIGN.md §13).
                         ServerTypes.client().keySet().forEach(type ->
                                 output.accept(MachineServerItem.of(MACHINE_SERVER.get(), type)));

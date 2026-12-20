@@ -161,7 +161,7 @@ public final class ControllerMenu extends AbstractContainerMenu {
 
     /** Server: applies one edit from the screen. Errors go to the player's action bar. */
     public void edit(ServerPlayer player, GroupEditPayload p) {
-        if (level == null) {
+        if (level == null || dev.rackmount.world.NetworkManager.get(level).denied(player, controller, dev.rackmount.core.security.Permission.CONFIGURE)) {
             return;
         }
         GroupEditor editor = new GroupEditor(level, key);

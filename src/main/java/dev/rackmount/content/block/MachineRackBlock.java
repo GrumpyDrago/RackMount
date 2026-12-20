@@ -47,7 +47,8 @@ public final class MachineRackBlock extends Block implements EntityBlock, Networ
 
     @Override
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hit) {
-        if (player instanceof ServerPlayer serverPlayer && level.getBlockEntity(pos) instanceof MachineRackBlockEntity rack) {
+        if (player instanceof ServerPlayer serverPlayer && level.getBlockEntity(pos) instanceof MachineRackBlockEntity rack
+                && !dev.rackmount.world.NetworkManager.get(serverPlayer.serverLevel()).denied(serverPlayer, pos, dev.rackmount.core.security.Permission.CONFIGURE)) {
             serverPlayer.openMenu(new SimpleMenuProvider((id, inventory, p) -> new MachineRackMenu(id, inventory, rack),
                     getName()), pos);
         }

@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "status=offline": {
+      "model": "rackmount:block/access_point_rack_offline"
+    },
+    "status=online": {
+      "model": "rackmount:block/access_point_rack_online"
+    },
+    "status=no_power": {
+      "model": "rackmount:block/access_point_rack_no_power"
+    },
+    "status=no_port": {
+      "model": "rackmount:block/access_point_rack_no_port"
+    }
+  }
+}

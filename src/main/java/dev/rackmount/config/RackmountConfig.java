@@ -47,6 +47,13 @@ public final class RackmountConfig {
 
     public static final ModConfigSpec.IntValue MACHINE_RACK_PORTS;
     public static final ModConfigSpec.IntValue INTERFACE_RACK_PORTS;
+    public static final ModConfigSpec.IntValue SECURITY_RACK_PORTS;
+    public static final ModConfigSpec.LongValue SECURITY_RACK_IDLE;
+    public static final ModConfigSpec.IntValue ACCESS_POINT_PORTS;
+    public static final ModConfigSpec.LongValue ACCESS_POINT_IDLE;
+    public static final ModConfigSpec.IntValue ACCESS_POINT_RANGE;
+    public static final ModConfigSpec.BooleanValue OPS_BYPASS_SECURITY;
+    public static final ModConfigSpec.BooleanValue ALLOW_FAKE_PLAYER_BUILD;
     public static final ModConfigSpec.LongValue INTERFACE_RACK_IDLE;
     public static final ModConfigSpec.IntValue INTERFACE_FLUID_BUFFER_MB;
     public static final ModConfigSpec.IntValue INTERFACE_EXPORT_TICKS;
@@ -124,6 +131,12 @@ public final class RackmountConfig {
         INTERFACE_RACK_PORTS = b
                 .comment("Ports an Interface Rack uses.")
                 .defineInRange("interfaceRackPorts", 1, 0, 1_000);
+        SECURITY_RACK_PORTS = b
+                .comment("Ports a Security Rack uses.")
+                .defineInRange("securityRackPorts", 0, 0, 1_000);
+        ACCESS_POINT_PORTS = b
+                .comment("Ports an Access Point Rack uses.")
+                .defineInRange("accessPointPorts", 1, 0, 1_000);
         b.pop();
 
         b.comment("Power in FE (DESIGN.md section 6). Draws are per tick.").push("power");
@@ -160,6 +173,12 @@ public final class RackmountConfig {
         INTERFACE_RACK_IDLE = b
                 .comment("Draw of an Interface Rack.")
                 .defineInRange("interfaceRackIdle", 8L, 0L, 1_000_000L);
+        SECURITY_RACK_IDLE = b
+                .comment("Draw of a Security Rack.")
+                .defineInRange("securityRackIdle", 8L, 0L, 1_000_000L);
+        ACCESS_POINT_IDLE = b
+                .comment("Draw of an Access Point Rack.")
+                .defineInRange("accessPointIdle", 16L, 0L, 1_000_000L);
         GROUP_OVERHEAD = b
                 .comment("Extra idle draw of each Machine Rack in a group beyond the first.")
                 .defineInRange("groupOverheadPerMember", 2L, 0L, 1_000_000L);
@@ -225,6 +244,18 @@ public final class RackmountConfig {
                 .comment("Server types (namespace:name) that never load.")
                 .defineListAllowEmpty("serverTypeDeny", java.util.List.of(), () -> "minecraft:furnace",
                         o -> o instanceof String);
+        b.pop();
+
+        b.comment("Security and wireless access (DESIGN.md section 10)").push("security");
+        OPS_BYPASS_SECURITY = b
+                .comment("Server operators (permission level 2+) have every permission on every network.")
+                .define("opsBypassSecurity", false);
+        ALLOW_FAKE_PLAYER_BUILD = b
+                .comment("Blocks placed by fake players (other mods' placers) join secured networks.")
+                .define("allowFakePlayerBuild", false);
+        ACCESS_POINT_RANGE = b
+                .comment("Range of an Access Point Rack for Wireless Terminals (blocks, same dimension).")
+                .defineInRange("accessPointRange", 64, 1, 100_000);
         b.pop();
 
         b.comment("Interface Racks (DESIGN.md section 14.3)").push("interfaces");

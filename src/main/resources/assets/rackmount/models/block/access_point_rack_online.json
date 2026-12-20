@@ -1,0 +1,7 @@
+{
+  "parent": "minecraft:block/cube_column",
+  "textures": {
+    "side": "rackmount:block/access_point_rack_online",
+    "end": "rackmount:block/switch_rack_top"
+  }
+}

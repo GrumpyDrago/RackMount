@@ -32,6 +32,7 @@ public final class RackmountClient {
         event.register(RackmountMenus.TERMINAL.get(), TerminalScreen::new);
         event.register(RackmountMenus.MACHINE_RACK.get(), MachineRackScreen::new);
         event.register(RackmountMenus.INTERFACE_RACK.get(), InterfaceRackScreen::new);
+        event.register(RackmountMenus.SECURITY_RACK.get(), SecurityRackScreen::new);
         event.register(RackmountMenus.CONTROLLER.get(), ControllerScreen::new);
     }
 

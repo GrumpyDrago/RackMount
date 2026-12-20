@@ -54,12 +54,21 @@ public final class TerminalBlock extends Block implements EntityBlock, NetworkBl
 
     /** Opens the terminal at {@code pos} for {@code player}. Returns its session if it opened. */
     public static Optional<TerminalSession> open(ServerPlayer player, ServerLevel level, BlockPos pos) {
-        Optional<TerminalSession> session = NetworkManager.get(level).openTerminal(player, pos);
+        NetworkManager manager = NetworkManager.get(level);
+        if (manager.denied(player, pos, dev.rackmount.core.security.Permission.VIEW)) {
+            return Optional.empty();
+        }
+        Optional<TerminalSession> session = manager.openTerminal(player, pos);
         if (session.isEmpty()) {
             player.displayClientMessage(Component.translatable("message.rackmount.terminal.not_connected"), true);
             return Optional.empty();
         }
-        TerminalSession s = session.get();
+        return openMenu(player, level, pos, session.get());
+    }
+
+    /** Opens the Terminal screen for a session (block or wireless). */
+    public static Optional<TerminalSession> openMenu(ServerPlayer player, ServerLevel level, BlockPos pos, TerminalSession s) {
+        Optional<TerminalSession> session = Optional.of(s);
         var opened = player.openMenu(new SimpleMenuProvider((id, inventory, p) -> {
             TerminalMenu menu = new TerminalMenu(id, inventory, level, pos, s);
             s.attach(menu);

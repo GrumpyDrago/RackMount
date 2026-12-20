@@ -53,6 +53,12 @@ public final class RackmountBlocks {
     public static final DeferredBlock<dev.rackmount.content.block.InterfaceRackBlock> INTERFACE_RACK =
             BLOCKS.registerBlock("interface_rack", dev.rackmount.content.block.InterfaceRackBlock::new, machine());
 
+    public static final DeferredBlock<dev.rackmount.content.block.SecurityRackBlock> SECURITY_RACK =
+            BLOCKS.registerBlock("security_rack", dev.rackmount.content.block.SecurityRackBlock::new, machine());
+
+    public static final DeferredBlock<dev.rackmount.content.block.AccessPointRackBlock> ACCESS_POINT_RACK =
+            BLOCKS.registerBlock("access_point_rack", dev.rackmount.content.block.AccessPointRackBlock::new, machine());
+
     /** "cable" (uncolored) and "&lt;dye&gt;_cable" for the 16 colors. */
     public static final Map<NodeColor, DeferredBlock<CableBlock>> CABLES = new EnumMap<>(NodeColor.class);
 

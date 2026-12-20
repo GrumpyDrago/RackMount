@@ -147,6 +147,10 @@ public final class CableBlock extends Block implements NetworkBlock {
         if (target == this) {
             return ItemInteractionResult.PASS_TO_DEFAULT_BLOCK_INTERACTION;
         }
+        if (player instanceof net.minecraft.server.level.ServerPlayer sp
+                && dev.rackmount.world.NetworkManager.get(sp.serverLevel()).denied(sp, pos, dev.rackmount.core.security.Permission.BUILD)) {
+            return ItemInteractionResult.CONSUME;
+        }
         if (!level.isClientSide) {
             level.setBlock(pos, target.withPropertiesOf(state), Block.UPDATE_ALL);
             if (!player.getAbilities().instabuild) {

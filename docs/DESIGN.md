@@ -74,7 +74,8 @@ A digital storage, processing and autocrafting mod built around **server racks**
 | Pattern Rack | 1 | up to 9 Patterns | Makes patterns available for autocrafting. |
 | Compute Rack | 2 | Memory + Co-processor modules | Runs crafting jobs. |
 | Interface Rack | 1 | 9-slot import buffer, 1 fluid buffer, 9 export slots | Item/fluid exchange with the world (§14.3). Faces the block it is placed against (like a hopper): exports go only there; imports come from any side. Screen: import buffer (items can be taken out), buffered fluid, export slots (click with an item to set a filter; a filled container filters its fluid), per slot Keep N / Push all and Item / Fluid. Breaking it drops its buffer. |
-| Security Rack | 0 | up to 18 Access Cards | Access control (§10). Max one per network. |
+| Security Rack | 0 | up to 18 Access Cards | Access control (§10). One rules a network: a second one stays disconnected. Only the owner opens its screen: 18 card slots (bound cards only); right-click a card to select it, then toggle its six permissions. Breaking it drops the cards. Critical by default. |
+| Access Point Rack | 1 | — | Wireless range for Wireless Terminals of its network (§10): `accessPointRange` blocks, same dimension, while it is ONLINE. |
 | Terminal | 1 | — | Player access to storage + crafting requests. Items and Fluids tabs, search (`@mod` filters by mod), sort by count or name (§14.4). Items: click takes a stack, right-click half, shift-click into the inventory; clicking with an item inserts it (right-click: one); shift-clicking an inventory slot inserts it. Fluids: click a fluid with an empty container to fill it; click with a filled container to pour it in. Works only while the Terminal itself is powered. |
 | Pattern Terminal | 1 | — | Terminal + pattern encoding. |
 
@@ -91,8 +92,8 @@ A digital storage, processing and autocrafting mod built around **server racks**
 | Co-processor T1–T3 | Compute Rack: number of parallel jobs. |
 | Battery Module T1–T3 | UPS Rack capacity. Holds no energy itself (§6.2). |
 | Network Tool | Two modes, switched by sneak-right-clicking the air. **Settings:** right-click = next priority (0–9, wrapping), sneak-right-click = toggle Critical; on a Controller, reports power. **Link:** right-click a Machine Rack to pick it, then another to link them (§7.5); the linked rack becomes the next pick, so chains are clicked in order. Sneak-right-click a rack takes it out of its group. |
-| Blank / Bound Access Card | Bound to one player UUID with permission flags (§10). |
-| Wireless Terminal | Range-limited; requires an Access Point upgrade or a later wireless block [decide in Phase 8]. |
+| Blank / Bound Access Card | Right-click a blank card to bind it to yourself (a stack gives one bound card); the holder sneak-right-clicks to blank it again. A bound card holds the holder's UUID and name and its permission flags (default View, Insert, Extract), which the Security Rack's owner sets (§10). Stacks to 16 blank. |
+| Wireless Terminal | Sneak-right-click a Controller to link it. Right-click opens the Terminal screen when the player is within `accessPointRange` of an ONLINE Access Point Rack of the linked network and has VIEW. While open it follows the player to the nearest Access Point in range and closes when none is left. Stacks to 1. |
 
 ---
 
@@ -288,11 +289,15 @@ Storage Racks have a **storage priority** (−99..99, default 0, set in the rack
 ## 10. Security
 
 - **No Security Rack:** network is open to everyone (full access).
-- **With a Security Rack:** the player who placed it is the **owner** (full access, cannot be removed). Everyone else needs a **Bound Access Card** in the rack.
+- **With a Security Rack:** the player who placed it is the **owner** (full access, cannot be removed). Everyone else needs a **Bound Access Card** in the rack. Several cards for one player add up.
+- **One rack rules:** in a network with several Security Racks, the oldest (first added; ties by position) rules and the others stay disconnected like unauthorized blocks.
 - Cards are bound to a player **UUID**; a stolen card does nothing for another player.
 - Permission flags per card: `VIEW`, `INSERT`, `EXTRACT`, `CRAFT`, `CONFIGURE` (groups, priorities, patterns), `BUILD` (new blocks join the network).
-- **BUILD** is enforced by storing the placer UUID on each network block; blocks placed by unauthorized players stay disconnected ("Unauthorized").
-- Fake players (other mods' placers): config `allowFakePlayerBuild` (default false).
+- **BUILD** is enforced by storing the placer UUID of each network block (per-level save data `rackmount_placers`, recorded from the block-place event, forgotten when the block goes; a recoloured cable keeps it). On every rebuild the whole connected component is judged against the ruling Security Rack: blocks whose placer lacks BUILD are left out and act as walls, so blocks reached only through them are cut off too; the rest forms the network as usual. Left-out racks show OFFLINE. Granting BUILD (or removing the Security Rack) reconnects them on the next rebuild. The placer gets a warning when placing.
+- Blocks with no recorded placer (placed before Phase 8, or by `/setblock`) count as authorized.
+- Fake players (other mods' placers): recorded as a fake-player UUID that never has BUILD, unless config `allowFakePlayerBuild` (default false) is on, in which case they are not recorded.
+- Operators: config `opsBypassSecurity` (default false) gives operators (level 2+) every permission.
+- Enforcement points: VIEW opens the Terminal, the Wireless Terminal and the Controller screen and reads Controller info with the Network Tool; INSERT puts items and fluids in through a Terminal; EXTRACT takes them out; CONFIGURE opens rack screens (Storage, Machine, Interface), changes UPS modules, groups, priorities and Critical; BUILD also covers recolouring cables. CRAFT is stored now and used by autocrafting (Phase 9). A denied action shows "You need the … permission" on the action bar.
 - All permission checks happen on the **server** side; clients only display.
 
 ---
@@ -330,6 +335,10 @@ Storage Racks have a **storage priority** (−99..99, default 0, set in the rack
 | Interface fluid buffer | 16,000 mB |
 | Interface export per slot | 64 items (at most a stack) / 4,000 mB |
 | Terminal sync rate | every 5 ticks (4 Hz) |
+| Security Rack idle / ports | 8 FE/t / 0 |
+| Access Point Rack idle / ports | 16 FE/t / 1 |
+| Access Point range | 64 blocks (same dimension) |
+| Ops bypass security / fake players may build | false / false |
 | Max network blocks | 32,768 (includes cables) |
 | Rebuild debounce / max delay | 2 / 20 ticks |
 | Max catch-up ticks | 20 |
@@ -362,7 +371,7 @@ Pack makers also get: server-type allow/deny list, global energy multiplier, glo
 | 1 (early-mid) | Controller, Cable, Machine Rack, Storage Rack T1, Terminal, vanilla machine servers (furnace, blast furnace, smoker, stonecutter) |
 | 2 (mid) | Switch Rack, UPS Rack T1, Storage T2, Mekanism basic machine servers, Interface Rack, Security Rack |
 | 3 (mid-late) | Pattern Terminal, Pattern Rack, Compute Rack, Assembler server, Storage T3 |
-| 4 (late) | Storage T4, Memory/Co-processor T3, Battery T3, Wireless Terminal |
+| 4 (late) | Storage T4, Memory/Co-processor T3, Battery T3, Wireless Terminal, Access Point Rack |
 
 Controller should cost more than a few real machines, so players build real machines first.
 
@@ -534,12 +543,15 @@ Read docs/DESIGN.md before making changes. It is the source of truth.
 | 2026-12-20 | Phase 7: Interface Rack faces one side for exports (like a hopper) and imports from all sides; items and fluids. Export slots are Keep N or Push all per slot. It does not feed Machine Racks yet (autocrafting, Phase 9). |
 | 2026-12-20 | Phase 7: imports and exports use transfers (items out of their source before sending); export remainders roll back to storage, and what storage refuses goes to the rack's buffer (overflow allowed). Buffered fluid of a broken rack goes to the network if it runs, otherwise it is lost (logged). |
 | 2026-12-20 | GameTest runs pace the main thread to the network threads (test-only system property), because the GameTest server does not wait between ticks. |
+| 2026-12-20 | Phase 8: wireless range comes from a new Access Point Rack (1 port, `accessPointRange`, same dimension), not an upgrade on the terminal. The Wireless Terminal links to a Controller. |
+| 2026-12-20 | Phase 8: a player binds a blank Access Card to themselves; the Security Rack owner sets its flags. Blocks with no recorded placer count as authorized. Operators bypass security only with `opsBypassSecurity` (default off). |
+| 2026-12-20 | Phase 8: BUILD is judged per connected component on every rebuild (core `NetworkIndex.Access`): unauthorized blocks are walls, and a second Security Rack is excluded the same way, so a network never has two rulers and no block is in two networks. |
 
 ---
 
 ## 19. Open questions
 
-1. Wireless terminal range model: dedicated Access Point block vs range upgrade on the terminal. (Phase 8)
+1. ~~Wireless terminal range model~~ Decided in Phase 8: Access Point Rack (see Decision log).
 2. Upgrades on Machine Servers: carry over Mekanism upgrade items, or own speed/energy modules?
 3. Offline/unloaded processing: keep "pause" forever, or add capped catch-up in a later version?
 4. Visual style of racks (blinking LEDs per installed server, status colors).

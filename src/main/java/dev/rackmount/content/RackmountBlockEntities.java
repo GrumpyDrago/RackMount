@@ -36,6 +36,14 @@ public final class RackmountBlockEntities {
             TYPES.register("interface_rack", () -> BlockEntityType.Builder.of(
                     dev.rackmount.content.blockentity.InterfaceRackBlockEntity::new, RackmountBlocks.INTERFACE_RACK.get()).build(null));
 
+    public static final Supplier<BlockEntityType<dev.rackmount.content.blockentity.SecurityRackBlockEntity>> SECURITY_RACK =
+            TYPES.register("security_rack", () -> BlockEntityType.Builder.of(
+                    dev.rackmount.content.blockentity.SecurityRackBlockEntity::new, RackmountBlocks.SECURITY_RACK.get()).build(null));
+
+    public static final Supplier<BlockEntityType<dev.rackmount.content.blockentity.AccessPointRackBlockEntity>> ACCESS_POINT_RACK =
+            TYPES.register("access_point_rack", () -> BlockEntityType.Builder.of(
+                    dev.rackmount.content.blockentity.AccessPointRackBlockEntity::new, RackmountBlocks.ACCESS_POINT_RACK.get()).build(null));
+
     private RackmountBlockEntities() {
     }
 }

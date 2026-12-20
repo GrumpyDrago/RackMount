@@ -18,7 +18,10 @@ import net.minecraft.world.inventory.Slot;
 public final class TerminalSession {
 
     final ServerPlayer player;
-    final BlockPos terminal;
+    /** The Terminal block, or for a Wireless Terminal the Access Point Rack it goes through. */
+    BlockPos terminal;
+    /** A Wireless Terminal session: ends out of range instead of when the screen is far away. */
+    boolean wireless;
     private final TerminalHub hub;
     TerminalMenu menu;
     /** Whether this player has been sent the full list since it opened. */
@@ -50,6 +53,10 @@ public final class TerminalSession {
     /** ONLINE while the terminal has a port and power; only then does it move items. */
     public RackStatus status() {
         return status;
+    }
+
+    public boolean isWireless() {
+        return wireless;
     }
 
     public boolean isOpen() {

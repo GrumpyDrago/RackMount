@@ -4,6 +4,7 @@ import com.mojang.logging.LogUtils;
 import dev.rackmount.config.RackmountConfig;
 import dev.rackmount.content.block.RackStatus;
 import dev.rackmount.core.power.PowerSnapshot;
+import dev.rackmount.core.security.Permission;
 import dev.rackmount.core.storage.NetworkStorage;
 import dev.rackmount.core.storage.Reservation;
 import dev.rackmount.core.storage.StorageTransaction;
@@ -87,9 +88,18 @@ final class TerminalHub {
 
     // ---- per tick ------------------------------------------------------------------------------
 
-    void tick(RuntimeService service, long now) {
+    void tick(NetworkManager manager, RuntimeService service, long now) {
         PowerSnapshot<BlockPos> power = running.link.snapshot();
         sessions.removeIf(s -> {
+            if (s.wireless && !s.closed && !inRange(s)) {
+                // Follow the player to another Access Point of the network, or end.
+                manager.accessPointNear(running, s.player).ifPresentOrElse(a -> s.terminal = a, () -> s.closed = true);
+                if (s.closed && s.player.containerMenu == s.menu) {
+                    s.player.closeContainer();
+                    s.player.displayClientMessage(net.minecraft.network.chat.Component.translatable(
+                            "message.rackmount.wireless.out_of_range"), true);
+                }
+            }
             boolean gone = s.closed || s.menu == null || s.player.isRemoved() || s.player.containerMenu != s.menu
                     || !running.topology.contains(s.terminal);
             if (gone && !s.closed) {
@@ -203,14 +213,28 @@ final class TerminalHub {
         }
     }
 
+    private boolean inRange(TerminalSession s) {
+        if (!running.topology.contains(s.terminal) || s.player.level() != s.player.serverLevel()
+                || !(s.player.level().getBlockEntity(s.terminal) instanceof dev.rackmount.content.blockentity.AccessPointRackBlockEntity)) {
+            return false;
+        }
+        double range = RackmountConfig.ACCESS_POINT_RANGE.get();
+        return s.player.distanceToSqr(s.terminal.getX() + 0.5, s.terminal.getY() + 0.5, s.terminal.getZ() + 0.5) <= range * range;
+    }
+
     // ---- moving items --------------------------------------------------------------------------
 
     private boolean usable(TerminalSession s) {
         return !s.closed && s.menu != null && s.status == RackStatus.ONLINE && s.player.containerMenu == s.menu;
     }
 
+    /** Usable, and the player has {@code permission} on this network (DESIGN.md §10). */
+    private boolean usable(TerminalSession s, Permission permission) {
+        return usable(s) && !NetworkManager.get(s.player.serverLevel()).denied(s.player, s.terminal, permission);
+    }
+
     void insertCarried(TerminalSession s, boolean one) {
-        if (!usable(s) || s.menu.getCarried().isEmpty()) {
+        if (!usable(s) || s.menu.getCarried().isEmpty() || !usable(s, Permission.INSERT)) {
             return;
         }
         ItemStack carried = s.menu.getCarried();
@@ -220,7 +244,7 @@ final class TerminalHub {
     }
 
     void insertFromSlot(TerminalSession s, Slot slot) {
-        if (!usable(s) || !slot.hasItem()) {
+        if (!usable(s) || !slot.hasItem() || !usable(s, Permission.INSERT)) {
             return;
         }
         ItemStack moving = slot.remove(slot.getItem().getCount());
@@ -242,7 +266,7 @@ final class TerminalHub {
     }
 
     void extract(TerminalSession s, ItemKey key, int amount, boolean toInventory) {
-        if (!usable(s)) {
+        if (!usable(s, Permission.EXTRACT)) {
             return;
         }
         int max = key.toStack(1).getMaxStackSize();
@@ -258,7 +282,7 @@ final class TerminalHub {
      * accepts is taken from storage (all or nothing), and it comes back filled.
      */
     void fill(TerminalSession s, FluidKey key) {
-        if (!usable(s) || s.menu.getCarried().isEmpty()) {
+        if (!usable(s) || s.menu.getCarried().isEmpty() || !usable(s, Permission.EXTRACT)) {
             return;
         }
         ItemStack container = s.menu.getCarried().copyWithCount(1);
@@ -295,7 +319,7 @@ final class TerminalHub {
      * container emptied.
      */
     void pour(TerminalSession s) {
-        if (!usable(s) || s.menu.getCarried().isEmpty()) {
+        if (!usable(s) || s.menu.getCarried().isEmpty() || !usable(s, Permission.INSERT)) {
             return;
         }
         ItemStack container = s.menu.getCarried().copyWithCount(1);
