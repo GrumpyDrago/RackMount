@@ -589,7 +589,7 @@ def main() -> int:
         "permission.rackmount.view.short": "View",
         "permission.rackmount.insert.short": "Ins",
         "permission.rackmount.extract.short": "Ext",
-        "permission.rackmount.craft.short": "Craft",
+        "permission.rackmount.craft.short": "Crft",
         "permission.rackmount.configure.short": "Conf",
         "permission.rackmount.build.short": "Build",
         "message.rackmount.security.denied": "You need the %s permission on this network.",
