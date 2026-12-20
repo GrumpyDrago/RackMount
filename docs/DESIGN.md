@@ -66,8 +66,9 @@ A digital storage, processing and autocrafting mod built around **server racks**
 |---|---|---|---|
 | Controller | — (provides base ports) | — | Defines network; sole power input; error state if a second controller connects. |
 | Network Cable | — | — | Carries data + power. Never ticks. Colored variants (16) only connect to same color or uncolored. |
-| Switch Rack | 0 | — | +N ports. Max count per network (hard cap). |
-| UPS Rack | 0 | Battery modules | Adds energy buffer; priority shutdown behavior (§6.4). |
+| Switch Rack | 0 | — | +N ports. Max count per network (hard cap). Always critical: part of the network's infrastructure (§6.4). |
+| UPS Rack | 0 | Battery modules (`upsModuleSlots`, default 4) | Adds capacity to the energy pool (§6.2). Draws nothing. |
+| Load Bank Rack (creative) | 1 | — | Creative-only test load (no recipe): draws `loadBankRackDraw` with the normal rack settings, so players and pack makers can try power setups. |
 | Machine Rack | 1 | 1 Machine Server | Runs one machine type virtually. |
 | Storage Rack | 1 | up to 8 Storage Servers | Item / fluid / chemical storage. |
 | Pattern Rack | 1 | up to 9 Patterns | Makes patterns available for autocrafting. |
@@ -88,7 +89,8 @@ A digital storage, processing and autocrafting mod built around **server racks**
 | Blank Pattern / Encoded Pattern | Crafting or processing pattern (§9). |
 | Memory Module T1–T3 | Compute Rack: max items in flight per job. |
 | Co-processor T1–T3 | Compute Rack: number of parallel jobs. |
-| Battery Module T1–T3 | UPS Rack energy buffer. |
+| Battery Module T1–T3 | UPS Rack capacity. Holds no energy itself (§6.2). |
+| Network Tool | Configures racks until rack screens exist: right-click = next priority (0–9, wrapping), sneak-right-click = toggle Critical; on a Controller, reports power. |
 | Blank / Bound Access Card | Bound to one player UUID with permission flags (§10). |
 | Wireless Terminal | Range-limited; requires an Access Point upgrade or a later wireless block [decide in Phase 8]. |
 
@@ -114,6 +116,7 @@ A digital storage, processing and autocrafting mod built around **server racks**
 
 - Controller provides **base ports**. Each Switch Rack adds **ports per switch**, up to **max switches**.
 - Each rack consumes the port cost in §3.1.
+- A rack disabled for lack of ports draws no power.
 - If used ports exceed capacity (e.g. a Switch Rack is broken), racks are disabled in **reverse priority order** (lowest priority first; ties → most recently added first) until within capacity. Disabled racks show a clear "No port" status. The order is strict: once a rack does not fit, every less important rack is disabled too, even a cheaper one that would fit.
 - Switch Racks beyond the maximum add no ports (the Controller reports how many are ignored).
 - Cables never limit capacity. There is no per-cable channel routing.
@@ -130,17 +133,23 @@ A digital storage, processing and autocrafting mod built around **server racks**
 - One pool per network. The **Controller is the only input**. Nothing else on the network accepts external energy.
 - Energy is **not** moved cable-to-cable. Racks draw from the pool directly in network-thread accounting.
 - Capacity = Controller internal buffer + sum of UPS battery modules.
+- **Input:** the Controller exposes a receive-only FE capability. It accepts at most the space the pool will have once energy already accepted arrives, so it never accepts what the pool cannot hold. Accepted energy goes to the network thread through a lock-free inbox that each network tick empties first, so energy given before tick N is always there when tick N runs, even when the network thread runs late (§14.2).
+- **Capacity loss:** Battery Modules hold no energy. Removing a module or breaking a UPS Rack loses the energy that no longer fits. When capacity drops because part of the network unloaded, nothing is lost: the pool may stay over capacity and simply accepts nothing until it is below.
+- **Persistence:** a network's stored energy is saved with its storage in the same snapshot (§14.2), keyed by its Controller (dimension + position). It survives chunk unloads and Conflict. Breaking the Controller loses it.
 
 ### 6.3 Draw
-- **Idle draw:** every powered network block, every tick, always.
+- **Idle draw:** every powered network block, every tick, always. Cables and UPS Racks draw nothing.
 - **Active draw:** Machine Racks while processing (per server type JSON), Compute Racks while jobs run.
 - **Group overhead:** each Machine Rack beyond the first in a group adds a small idle cost (§11).
 - **Sleep mode:** a Machine Rack idle for `sleepAfterTicks` drops to `sleepIdleFraction` of idle draw, and takes `wakeTicks` to resume. Toggle per rack: *Always Ready* / *Auto Sleep*.
 
 ### 6.4 Shortage behavior
-- If the pool can't cover this tick's draw, racks shut down by **priority** (each rack has priority 0–9, default 5; lowest first).
+- **Infrastructure first:** the Controller and all Switch Racks are paid first, all or nothing. If the pool cannot pay them, the whole network has no power: nothing runs and nothing is drawn.
+- If the pool can't cover this tick's draw, racks shut down by **priority** (each rack has priority 0–9, default 5; lowest first). Ties: the most recently added shuts down first.
+- The order is strict, as for ports (§5): once a rack does not fit, every less important rack is off too, even a cheaper one.
+- **Restart delay:** a rack shut down for lack of power waits `restartDelayTicks` (default 20) before it may restart, so a fluctuating supply does not switch racks every tick. While it waits, its share of energy is set aside in the order, so less important racks cannot take it.
 - **Critical** toggle (per rack, in the rack's settings, separate from priority): critical racks stay up as long as any energy remains; all non-critical racks shut down first, then critical racks by priority. The Controller is always critical. Default **on** for Storage Racks, Security Rack and Terminals; **off** for everything else.
-- **Losing power never deletes items.** Storage becomes inaccessible, not lost. In-progress operations pause and resume; inputs are never consumed without outputs.
+- **Losing power never deletes items.** Storage becomes inaccessible, not lost: the network keeps its storage mounted and saved, but players and machines only reach it through the powered view (`NetworkState.accessibleItems`). In-progress operations pause and resume; inputs are never consumed without outputs.
 
 ---
 
@@ -305,6 +314,9 @@ Storage Racks have priority; inserts go to highest-priority server that accepts 
 | Max network blocks | 32,768 (includes cables) |
 | Rebuild debounce / max delay | 2 / 20 ticks |
 | Max catch-up ticks | 20 |
+| UPS Rack module slots | 4 |
+| Power restart delay | 20 ticks |
+| Load Bank Rack (creative) | 100 FE/t, 1 port |
 | Network threads | 2 |
 | Effect drain budget per tick | 2 ms |
 | Save snapshot timeout | 500 ms (total, all networks) |
@@ -349,6 +361,7 @@ rackmount/
     network/       # topology model, ports, power accounting, priorities
     processing/    # VirtualRecipe, progress math, groups
     crafting/      # planner, job state machine
+    power/         # energy pool, shutdown order, power snapshots
     runtime/       # network threads, command/effect queues (pure: no Minecraft types)
   storage/         # ItemKey and other Minecraft-backed keys
   world/           # world bridge: capabilities, block entities, chunk events
@@ -366,6 +379,7 @@ rackmount/
 - **Main → network:** `NetworkCommand` via MPSC queue (topology updated, rack added/removed, interface inserted items, player request, tick N).
 - **Network → main:** `WorldEffect` via queue (push items to an external inventory, send terminal sync, update block state visuals). Main thread drains effects each server tick within a **time budget** (default 2 ms); leftovers carry over.
 - The main thread **never waits** on a network thread during normal ticks.
+- **Power link:** Controller energy goes in through an atomic inbox that each network tick empties first, and the network publishes an immutable power snapshot (pool, what runs) that the main thread reads to accept energy and to show rack status. Neither side locks.
 - **Save:** when the storage SavedData is written, main requests a snapshot from every network; each network thread produces an immutable snapshot; main waits up to a bounded total timeout (default 500 ms) and writes them. A network that misses the timeout keeps its previous snapshot (warning logged).
   - Snapshots are collected inside `StorageRegistry.save()`, not in `LevelEvent.Save`: in 1.21.1 `ServerLevel.save` writes the data storage (`saveLevelData`) **before** posting `LevelEvent.Save`, so a snapshot taken there would always be one save late (verified in the NeoForge 21.1.268 sources).
   - This bounded wait is the only time the main thread waits on network threads, and only during a save.
@@ -479,6 +493,12 @@ Read docs/DESIGN.md before making changes. It is the source of truth.
 | 2026-12-19 | Phase 3: the runtime (workers, hosts, coalesced ticks, effect queue) lives in `core/runtime` and is unit-tested; workers are picked lock-free (least loaded). One host per online Controller survives rebuilds. |
 | 2026-12-19 | Save snapshots are collected in `StorageRegistry.save()` because `LevelEvent.Save` fires after data storage is already written (1.21.1). |
 | 2026-12-19 | Storage ownership is check-out/check-in between the registry and one network; this enforces the ID conflict rule (§8.2). Undecodable entries are kept as raw NBT. |
+| 2026-12-19 | Phase 4: Switch Racks are always critical (part of the infrastructure with the Controller, all or nothing), so a shortage never costs racks their ports. |
+| 2026-12-19 | Phase 4: a creative Load Bank Rack (fixed draw, 1 port, normal rack settings) is the power test load until Storage/Machine Racks exist; it stays as a player tool. |
+| 2026-12-19 | Phase 4: rack settings are changed with a Network Tool item until rack screens exist. |
+| 2026-12-19 | Battery Modules hold no energy; removing one (or breaking a UPS Rack) loses the energy that no longer fits. Capacity lost to chunk unloading loses nothing (the pool may be over capacity). Breaking the Controller loses the network's energy. |
+| 2026-12-19 | Power shutdown order is strict (as for ports) and racks shut down for lack of power wait `restartDelayTicks` before restarting, their share set aside meanwhile. |
+| 2026-12-19 | Controller energy reaches the network through an inbox emptied at the start of each network tick, not a queued command, so a late network thread never starves a tick it was paid for. Network energy is saved in the storage SavedData, keyed by Controller. |
 | 2026-12-19 | Phase 3 "no main-thread waits" is proven by automated instrumentation (Rackmount's main-thread time per tick) in a GameTest that freezes all 100 network threads, plus a core test with frozen workers, instead of a manual spark run. |
 
 ---

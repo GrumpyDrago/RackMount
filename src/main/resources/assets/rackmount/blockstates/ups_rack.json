@@ -1,0 +1,7 @@
+{
+  "variants": {
+    "": {
+      "model": "rackmount:block/ups_rack"
+    }
+  }
+}

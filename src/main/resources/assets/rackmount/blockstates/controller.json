@@ -6,6 +6,9 @@
     "status=online": {
       "model": "rackmount:block/controller_online"
     },
+    "status=no_power": {
+      "model": "rackmount:block/controller_no_power"
+    },
     "status=conflict": {
       "model": "rackmount:block/controller_conflict"
     },

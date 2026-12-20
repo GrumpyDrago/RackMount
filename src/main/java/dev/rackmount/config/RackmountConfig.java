@@ -21,6 +21,17 @@ public final class RackmountConfig {
     public static final ModConfigSpec.IntValue CONTROLLER_BASE_PORTS;
     public static final ModConfigSpec.IntValue PORTS_PER_SWITCH;
     public static final ModConfigSpec.IntValue MAX_SWITCH_RACKS;
+    public static final ModConfigSpec.IntValue LOAD_BANK_PORTS;
+
+    public static final ModConfigSpec.LongValue CONTROLLER_BUFFER;
+    public static final ModConfigSpec.LongValue CONTROLLER_IDLE;
+    public static final ModConfigSpec.LongValue SWITCH_RACK_IDLE;
+    public static final ModConfigSpec.LongValue LOAD_BANK_DRAW;
+    public static final ModConfigSpec.LongValue BATTERY_T1;
+    public static final ModConfigSpec.LongValue BATTERY_T2;
+    public static final ModConfigSpec.LongValue BATTERY_T3;
+    public static final ModConfigSpec.IntValue UPS_MODULE_SLOTS;
+    public static final ModConfigSpec.IntValue RESTART_DELAY_TICKS;
 
     static {
         ModConfigSpec.Builder b = new ModConfigSpec.Builder();
@@ -65,6 +76,33 @@ public final class RackmountConfig {
         MAX_SWITCH_RACKS = b
                 .comment("Switch Racks per network that count; extra ones add nothing.")
                 .defineInRange("maxSwitchRacks", 96, 0, 10_000);
+        LOAD_BANK_PORTS = b
+                .comment("Ports a Load Bank Rack uses.")
+                .defineInRange("loadBankRackPorts", 1, 0, 1_000);
+        b.pop();
+
+        b.comment("Power in FE (DESIGN.md section 6). Draws are per tick.").push("power");
+        CONTROLLER_BUFFER = b
+                .comment("Energy the Controller itself stores.")
+                .defineInRange("controllerBuffer", 100_000L, 0L, Long.MAX_VALUE / 4);
+        CONTROLLER_IDLE = b
+                .comment("Controller draw. With the Switch Racks it is the network's infrastructure: if the pool cannot pay it, the whole network has no power.")
+                .defineInRange("controllerIdle", 20L, 0L, 1_000_000L);
+        SWITCH_RACK_IDLE = b
+                .comment("Switch Rack draw. Switch Racks are always critical (part of the infrastructure).")
+                .defineInRange("switchRackIdle", 10L, 0L, 1_000_000L);
+        LOAD_BANK_DRAW = b
+                .comment("Draw of the creative Load Bank Rack, a test load.")
+                .defineInRange("loadBankRackDraw", 100L, 0L, 1_000_000_000L);
+        BATTERY_T1 = b.comment("Capacity of a Battery Module T1.").defineInRange("batteryModuleT1", 1_000_000L, 0L, Long.MAX_VALUE / 64);
+        BATTERY_T2 = b.comment("Capacity of a Battery Module T2.").defineInRange("batteryModuleT2", 4_000_000L, 0L, Long.MAX_VALUE / 64);
+        BATTERY_T3 = b.comment("Capacity of a Battery Module T3.").defineInRange("batteryModuleT3", 16_000_000L, 0L, Long.MAX_VALUE / 64);
+        UPS_MODULE_SLOTS = b
+                .comment("Battery Modules one UPS Rack holds. Lowering it never removes installed modules.")
+                .defineInRange("upsModuleSlots", 4, 1, 64);
+        RESTART_DELAY_TICKS = b
+                .comment("Ticks a rack shut down for lack of power waits before it may restart.")
+                .defineInRange("restartDelayTicks", 20, 0, 12_000);
         b.pop();
 
         SPEC = b.build();
@@ -75,6 +113,16 @@ public final class RackmountConfig {
 
     public static PortBudget.Config ports() {
         return new PortBudget.Config(CONTROLLER_BASE_PORTS.get(), PORTS_PER_SWITCH.get(), MAX_SWITCH_RACKS.get());
+    }
+
+    /** Capacity of a Battery Module of {@code tier} (1-3). */
+    public static long batteryCapacity(int tier) {
+        return switch (tier) {
+            case 1 -> BATTERY_T1.get();
+            case 2 -> BATTERY_T2.get();
+            case 3 -> BATTERY_T3.get();
+            default -> throw new IllegalArgumentException("no battery tier " + tier);
+        };
     }
 
     /** Debounce settings, keeping the maximum delay at least as long as the debounce. */

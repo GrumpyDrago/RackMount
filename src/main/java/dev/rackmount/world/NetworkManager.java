@@ -4,15 +4,23 @@ import dev.rackmount.config.RackmountConfig;
 import dev.rackmount.content.block.ControllerBlock;
 import dev.rackmount.content.block.ControllerStatus;
 import dev.rackmount.content.block.NetworkBlock;
+import dev.rackmount.content.block.RackStatus;
+import dev.rackmount.content.blockentity.RackBlockEntity;
+import dev.rackmount.content.blockentity.UpsRackBlockEntity;
 import dev.rackmount.core.network.NetworkIndex;
 import dev.rackmount.core.network.NetworkState;
 import dev.rackmount.core.network.NodeKind;
 import dev.rackmount.core.network.PortBudget;
 import dev.rackmount.core.network.RebuildScheduler;
 import dev.rackmount.core.network.Topology;
+import dev.rackmount.core.power.NetworkPower;
+import dev.rackmount.core.power.PowerAllocator;
+import dev.rackmount.core.power.PowerLink;
+import dev.rackmount.core.power.PowerSnapshot;
 import dev.rackmount.core.runtime.NetworkHost;
 import dev.rackmount.storage.ItemKey;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Deque;
 import java.util.HashMap;
@@ -26,6 +34,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.LevelChunkSection;
@@ -35,8 +44,9 @@ import net.minecraft.world.level.chunk.LevelChunkSection;
  * (CLAUDE.md rule 1).
  *
  * <p>Block changes and chunk loads/unloads mark positions dirty; once per server tick the debounced
- * batch is rebuilt with one flood fill per affected component. Until Phase 3 adds network threads,
- * the resulting state is also owned by the main thread.
+ * batch is rebuilt with one flood fill per affected component. Each online network runs on a network
+ * thread (DESIGN.md §14.2); this class feeds it topology, power settings and Controller energy, and
+ * shows its published power state on the blocks.
  */
 public final class NetworkManager {
 
@@ -52,8 +62,31 @@ public final class NetworkManager {
     private final NetworkIndex<BlockPos> index = new NetworkIndex<>();
     private final Map<Long, Set<BlockPos>> nodesByChunk = new HashMap<>();
     private final Deque<RebuildRecord> log = new ArrayDeque<>();
-    /** Running networks, by controller position. Survives rebuilds while the controller stays online. */
-    private final Map<BlockPos, NetworkHost<NetworkState<ItemKey, BlockPos>>> hosts = new HashMap<>();
+    /** A running network (DESIGN.md §14.2), by controller position. Survives rebuilds while the controller stays online. */
+    static final class Running {
+        final BlockPos controller;
+        final NetworkKey key;
+        final NetworkHost<NetworkState<ItemKey, BlockPos>> host;
+        /** Energy in, power snapshots out (lock-free). */
+        final PowerLink<BlockPos> link;
+        Topology<BlockPos> topology;
+        PortBudget.Allocation<BlockPos> ports;
+        /** Energy ever sent; minus the snapshot's {@code received} it is what is still in flight. */
+        long sentEnergy;
+        long shownVersion = -1;
+        boolean powerDirty;
+        boolean statusDirty = true;
+
+        Running(BlockPos controller, NetworkKey key, NetworkHost<NetworkState<ItemKey, BlockPos>> host,
+                PowerLink<BlockPos> link) {
+            this.controller = controller;
+            this.key = key;
+            this.host = host;
+            this.link = link;
+        }
+    }
+
+    private final Map<BlockPos, Running> running = new HashMap<>();
     private RebuildScheduler<BlockPos> scheduler;
     private long floodFills;
 
@@ -77,9 +110,9 @@ public final class NetworkManager {
         if (m != null) {
             RuntimeService service = RuntimeService.current(level.getServer());
             if (service != null) {
-                m.hosts.values().forEach(service::stopNetwork);
+                m.running.values().forEach(r -> stop(service, r));
             }
-            m.hosts.clear();
+            m.running.clear();
             m.index.clear();
         }
     }
@@ -135,8 +168,12 @@ public final class NetworkManager {
             rebuild(service);
         }
         long now = level.getGameTime();
-        for (NetworkHost<NetworkState<ItemKey, BlockPos>> host : hosts.values()) {
-            service.tick(host, now);
+        for (Running r : running.values()) {
+            if (r.powerDirty) {
+                configure(service, r);
+            }
+            service.tick(r.host, now);
+            showPower(r);
         }
     }
 
@@ -165,28 +202,30 @@ public final class NetworkManager {
             if (log.size() > LOG_SIZE) {
                 log.removeFirst();
             }
-            showStatus(t);
+            if (t.status() != Topology.Status.ONLINE) {
+                showInert(t);
+            }
         }
-        syncHosts(service, result);
+        syncRunning(service, result);
     }
 
     /**
-     * Starts a network thread host for each controller that is now online, keeps the host of a
-     * controller that stays online (its storage and state survive the rebuild), and stops hosts
-     * whose controller is no longer online (inert networks run nothing, DESIGN.md §4).
+     * Starts a network thread for each controller that is now online, keeps the one of a controller
+     * that stays online (its storage and energy survive the rebuild), and stops those whose
+     * controller is no longer online (inert networks run nothing, DESIGN.md §4).
      */
-    private void syncHosts(RuntimeService service, NetworkIndex.Result<BlockPos> result) {
+    private void syncRunning(RuntimeService service, NetworkIndex.Result<BlockPos> result) {
         Set<BlockPos> online = new HashSet<>();
         for (NetworkIndex.Network<BlockPos> n : index.networks()) {
             if (n.topology().status() == Topology.Status.ONLINE) {
                 online.add(n.topology().controllers().get(0));
             }
         }
-        var it = hosts.entrySet().iterator();
+        var it = running.entrySet().iterator();
         while (it.hasNext()) {
-            var e = it.next();
-            if (!online.contains(e.getKey())) {
-                service.stopNetwork(e.getValue());
+            Running r = it.next().getValue();
+            if (!online.contains(r.controller)) {
+                stop(service, r);
                 it.remove();
             }
         }
@@ -196,23 +235,180 @@ public final class NetworkManager {
                 continue;
             }
             BlockPos controller = t.controllers().get(0);
-            NetworkHost<NetworkState<ItemKey, BlockPos>> host = hosts.get(controller);
-            if (host == null) {
-                hosts.put(controller, service.startNetwork(t, level.getGameTime()));
+            Running r = running.get(controller);
+            if (r == null) {
+                PowerSetup setup = powerSetup(t);
+                PowerLink<BlockPos> link = new PowerLink<>();
+                NetworkKey key = new NetworkKey(level.dimension(), controller);
+                r = new Running(controller, key, service.startNetwork(t, level.getGameTime(), key, setup.config(), link), link);
+                r.topology = t;
+                r.ports = setup.ports();
+                running.put(controller, r);
             } else {
-                service.updateTopology(host, t);
+                service.updateTopology(r.host, t);
+                r.topology = t;
+                r.powerDirty = true;
             }
+            r.statusDirty = true;
         }
     }
 
-    /** Updates the controllers' block state. Visual only; uses no neighbour updates. */
-    private void showStatus(Topology<BlockPos> topology) {
-        ControllerStatus status = ControllerStatus.of(topology.status());
-        for (BlockPos pos : topology.controllers()) {
-            BlockState state = level.getBlockState(pos);
-            if (state.getBlock() instanceof ControllerBlock && state.getValue(ControllerBlock.STATUS) != status) {
-                level.setBlock(pos, state.setValue(ControllerBlock.STATUS, status), Block.UPDATE_CLIENTS);
+    /** Stops a network; it takes the energy still in its inbox before reporting what it has. */
+    private static void stop(RuntimeService service, Running r) {
+        service.stopNetwork(r.host);
+    }
+
+    // ---- power (DESIGN.md §5, §6) ---------------------------------------------------------------
+
+    /** What the main thread knows about a network's power: ports, capacity, draws. */
+    private record PowerSetup(NetworkPower.Config<BlockPos> config, PortBudget.Allocation<BlockPos> ports) {
+    }
+
+    private PowerSetup powerSetup(Topology<BlockPos> t) {
+        List<RackBlockEntity> racks = new ArrayList<>();
+        List<PortBudget.Consumer<BlockPos>> portUsers = new ArrayList<>();
+        long capacity = RackmountConfig.CONTROLLER_BUFFER.get();
+        for (BlockPos pos : t.positions(NodeKind.RACK)) {
+            BlockEntity be = level.getBlockEntity(pos);
+            if (be instanceof RackBlockEntity rack) {
+                racks.add(rack);
+                portUsers.add(new PortBudget.Consumer<>(pos, rack.ports(), rack.priority(), rack.addedAt()));
+            } else if (be instanceof UpsRackBlockEntity ups) {
+                capacity += ups.capacity();
             }
+        }
+        int switches = t.count(NodeKind.SWITCH_RACK);
+        PortBudget.Allocation<BlockPos> ports = PortBudget.allocate(RackmountConfig.ports(), switches, portUsers);
+        List<PowerAllocator.Consumer<BlockPos>> loads = new ArrayList<>();
+        for (RackBlockEntity rack : racks) {
+            BlockPos pos = rack.getBlockPos();
+            if (ports.isEnabled(pos)) {
+                loads.add(new PowerAllocator.Consumer<>(pos, rack.draw(), rack.priority(), rack.critical(), rack.addedAt()));
+            }
+        }
+        long infrastructure = RackmountConfig.CONTROLLER_IDLE.get() + switches * RackmountConfig.SWITCH_RACK_IDLE.get();
+        return new PowerSetup(new NetworkPower.Config<>(capacity, infrastructure, loads,
+                RackmountConfig.RESTART_DELAY_TICKS.get()), ports);
+    }
+
+    private void configure(RuntimeService service, Running r) {
+        PowerSetup setup = powerSetup(r.topology);
+        r.ports = setup.ports();
+        service.configurePower(r.host, setup.config());
+        r.powerDirty = false;
+        r.statusDirty = true;
+    }
+
+    /** A rack's settings or a UPS Rack's modules changed: recompute its network's power next tick. */
+    public void markPowerDirty(BlockPos pos) {
+        requireMainThread(level);
+        Running r = runningAt(pos);
+        if (r != null) {
+            r.powerDirty = true;
+        }
+    }
+
+    /** A player removed {@code capacity} of battery storage at {@code pos}; energy that no longer fits is lost. */
+    public void capacityRemoved(BlockPos pos, long capacity) {
+        requireMainThread(level);
+        Running r = runningAt(pos);
+        RuntimeService service = RuntimeService.current(level.getServer());
+        if (r != null && service != null && capacity > 0) {
+            service.removeCapacity(r.host, capacity);
+            r.powerDirty = true;
+        }
+    }
+
+    /** A Controller block was removed: its network's stored energy is lost. */
+    public void controllerRemoved(BlockPos pos) {
+        requireMainThread(level);
+        RuntimeService service = RuntimeService.current(level.getServer());
+        if (service != null && !running.containsKey(pos)) {
+            service.registry().removeNetwork(new NetworkKey(level.dimension(), pos.immutable()));
+        }
+        // A running network drops its record when it stops and finds the Controller gone.
+    }
+
+    /**
+     * Energy offered to the Controller at {@code controller} (main thread, from its capability).
+     * Accepts at most the space the network will have once everything already accepted arrives, so
+     * nothing is accepted that the pool cannot hold.
+     */
+    int acceptEnergy(BlockPos controller, int max, boolean simulate) {
+        Running r = running.get(controller);
+        if (r == null || max <= 0) {
+            return 0;
+        }
+        PowerSnapshot<BlockPos> s = r.link.snapshot();
+        long inFlight = r.sentEnergy - s.received();
+        long free = s.capacity() - s.stored() - inFlight;
+        int accepted = (int) Math.max(0, Math.min(max, free));
+        if (!simulate && accepted > 0) {
+            r.sentEnergy += accepted;
+            r.link.send(accepted);
+        }
+        return accepted;
+    }
+
+    /** Power of the network whose Controller is at {@code controller}, if it is running. */
+    public Optional<PowerSnapshot<BlockPos>> power(BlockPos controller) {
+        requireMainThread(level);
+        Running r = running.get(controller);
+        return r == null ? Optional.empty() : Optional.of(r.link.snapshot());
+    }
+
+    private Running runningAt(BlockPos pos) {
+        NetworkIndex.Network<BlockPos> n = index.networkAt(pos);
+        if (n == null || n.topology().status() != Topology.Status.ONLINE) {
+            return null;
+        }
+        return running.get(n.topology().controllers().get(0));
+    }
+
+    // ---- what blocks show (visual only, no neighbour updates) ------------------------------------
+
+    /** Networks that do not run: Controllers show why, racks show offline. */
+    private void showInert(Topology<BlockPos> t) {
+        ControllerStatus status = ControllerStatus.of(t.status());
+        for (BlockPos pos : t.controllers()) {
+            setControllerStatus(pos, status);
+        }
+        for (BlockPos pos : t.positions(NodeKind.RACK)) {
+            setRackStatus(pos, RackStatus.OFFLINE);
+        }
+    }
+
+    /** Running networks: Controller and racks follow the published power state. */
+    private void showPower(Running r) {
+        PowerSnapshot<BlockPos> s = r.link.snapshot();
+        if (!r.statusDirty && s.version() == r.shownVersion) {
+            return;
+        }
+        r.shownVersion = s.version();
+        r.statusDirty = false;
+        setControllerStatus(r.controller, s.online() ? ControllerStatus.ONLINE : ControllerStatus.NO_POWER);
+        for (BlockPos pos : r.topology.positions(NodeKind.RACK)) {
+            RackStatus status;
+            if (r.ports != null && r.ports.disabled().contains(pos)) {
+                status = RackStatus.NO_PORT;
+            } else {
+                status = s.isPowered(pos) ? RackStatus.ONLINE : RackStatus.NO_POWER;
+            }
+            setRackStatus(pos, status);
+        }
+    }
+
+    private void setControllerStatus(BlockPos pos, ControllerStatus status) {
+        BlockState state = level.getBlockState(pos);
+        if (state.getBlock() instanceof ControllerBlock && state.getValue(ControllerBlock.STATUS) != status) {
+            level.setBlock(pos, state.setValue(ControllerBlock.STATUS, status), Block.UPDATE_CLIENTS);
+        }
+    }
+
+    private void setRackStatus(BlockPos pos, RackStatus status) {
+        BlockState state = level.getBlockState(pos);
+        if (state.hasProperty(RackStatus.PROPERTY) && state.getValue(RackStatus.PROPERTY) != status) {
+            level.setBlock(pos, state.setValue(RackStatus.PROPERTY, status), Block.UPDATE_CLIENTS);
         }
     }
 
@@ -224,20 +420,26 @@ public final class NetworkManager {
     }
 
     public PortBudget.Allocation<BlockPos> ports(NetworkIndex.Network<BlockPos> network) {
-        // No port consumers exist before Phase 5; racks will be listed here.
-        return PortBudget.allocate(RackmountConfig.ports(), network.topology().count(NodeKind.SWITCH_RACK), List.of());
+        Topology<BlockPos> t = network.topology();
+        if (t.status() == Topology.Status.ONLINE) {
+            Running r = running.get(t.controllers().get(0));
+            if (r != null && r.ports != null && r.topology == t) {
+                return r.ports;
+            }
+        }
+        return powerSetup(t).ports();
     }
 
     /** The running network whose controller is at {@code controller}, if it is online. */
     public Optional<NetworkHost<NetworkState<ItemKey, BlockPos>>> host(BlockPos controller) {
         requireMainThread(level);
-        return Optional.ofNullable(hosts.get(controller));
+        Running r = running.get(controller);
+        return r == null ? Optional.empty() : Optional.of(r.host);
     }
 
-    Collection<NetworkHost<NetworkState<ItemKey, BlockPos>>> hosts() {
-        return List.copyOf(hosts.values());
+    Collection<Running> running() {
+        return List.copyOf(running.values());
     }
-
     public boolean hasPendingRebuild() {
         return scheduler != null && scheduler.hasPending();
     }

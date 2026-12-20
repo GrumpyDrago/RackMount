@@ -48,6 +48,12 @@ public final class TopologyGameTests {
         }
     }
 
+    /**
+     * A formed network with one Controller and no energy: its topology is online, but it shows
+     * {@link ControllerStatus#NO_POWER} because nothing pays the Controller's draw (DESIGN.md §6.4).
+     */
+    private static final ControllerStatus FORMED = ControllerStatus.NO_POWER;
+
     private static void assertController(GameTestHelper h, int x, int y, int z, ControllerStatus expected) {
         h.assertBlockProperty(new BlockPos(x, y, z), ControllerBlock.STATUS, expected);
     }
@@ -69,7 +75,7 @@ public final class TopologyGameTests {
             h.assertTrue(n.topology().size() == 6, "expected 6 blocks, got " + n.topology().size());
             h.assertTrue(n == network(h, 6, 1, 1), "far end is in a different network");
             assertStatus(h, 1, 1, 1, Topology.Status.ONLINE);
-            assertController(h, 1, 1, 1, ControllerStatus.ONLINE);
+            assertController(h, 1, 1, 1, FORMED);
         });
     }
 
@@ -112,7 +118,7 @@ public final class TopologyGameTests {
                 .thenExecute(() -> h.destroyBlock(new BlockPos(5, 1, 1)))
                 .thenWaitUntil(() -> {
                     assertStatus(h, 3, 1, 1, Topology.Status.ONLINE);
-                    assertController(h, 1, 1, 1, ControllerStatus.ONLINE);
+                    assertController(h, 1, 1, 1, FORMED);
                 })
                 .thenSucceed();
     }
@@ -132,8 +138,8 @@ public final class TopologyGameTests {
                     assertStatus(h, 1, 1, 1, Topology.Status.ONLINE);
                     assertStatus(h, 6, 1, 1, Topology.Status.ONLINE);
                     h.assertTrue(network(h, 3, 1, 1) != network(h, 4, 1, 1), "red and blue joined");
-                    assertController(h, 1, 1, 1, ControllerStatus.ONLINE);
-                    assertController(h, 6, 1, 1, ControllerStatus.ONLINE);
+                    assertController(h, 1, 1, 1, FORMED);
+                    assertController(h, 6, 1, 1, FORMED);
                 })
                 // Recolor one blue cable red: now red touches blue on one side only, still isolated.
                 .thenExecute(() -> h.setBlock(4, 1, 1, RackmountBlocks.cable(NodeColor.RED)))

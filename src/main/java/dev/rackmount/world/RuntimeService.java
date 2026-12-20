@@ -2,14 +2,18 @@ package dev.rackmount.world;
 
 import com.mojang.logging.LogUtils;
 import dev.rackmount.config.RackmountConfig;
+import dev.rackmount.content.block.ControllerBlock;
 import dev.rackmount.core.network.NetworkState;
 import dev.rackmount.core.network.Topology;
 import dev.rackmount.core.runtime.EffectQueue;
 import dev.rackmount.core.runtime.NetworkHost;
 import dev.rackmount.core.runtime.NetworkRuntime;
+import dev.rackmount.core.power.NetworkPower;
+import dev.rackmount.core.power.PowerLink;
 import dev.rackmount.core.storage.StorageUnit;
 import dev.rackmount.storage.ItemKey;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
@@ -22,6 +26,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import org.slf4j.Logger;
 
 /**
@@ -37,6 +42,10 @@ public final class RuntimeService {
     private record CheckIn(UUID id, long networkId, Map<ItemKey, Long> contents) {
     }
 
+    /** A stopped network's final energy. */
+    private record EnergyCheckIn(long networkId, long energy) {
+    }
+
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final int STATS_WINDOW = 200;
     private static RuntimeService instance;
@@ -45,6 +54,9 @@ public final class RuntimeService {
     private final NetworkRuntime<NetworkState<ItemKey, BlockPos>> runtime;
     private final EffectQueue<Consumer<MinecraftServer>> effects = new EffectQueue<>();
     private final Queue<CheckIn> checkIns = new ConcurrentLinkedQueue<>();
+    private final Queue<EnergyCheckIn> energyCheckIns = new ConcurrentLinkedQueue<>();
+    /** Which network each running id is, for saving its energy. Main thread only. */
+    private final Map<Long, NetworkKey> networkKeys = new HashMap<>();
     private final StorageRegistry registry;
     private long nextNetworkId = 1;
 
@@ -56,7 +68,7 @@ public final class RuntimeService {
         this.server = server;
         this.runtime = new NetworkRuntime<>(RackmountConfig.NETWORK_THREADS.get(),
                 RackmountConfig.MAX_CATCH_UP_TICKS.get(), "Rackmount-Network",
-                (state, tick) -> { /* per-tick network logic arrives with power in Phase 4 */ },
+                NetworkState::tick,
                 t -> LOGGER.error("Error in a network task", t));
         this.registry = StorageRegistry.get(server);
         this.registry.setBeforeSave(this::collectSnapshots);
@@ -83,13 +95,29 @@ public final class RuntimeService {
 
     // ---- network lifecycle ---------------------------------------------------------------------
 
-    NetworkHost<NetworkState<ItemKey, BlockPos>> startNetwork(Topology<BlockPos> topology, long gameTime) {
+    /**
+     * Starts a network with the energy it had when it last stopped or was saved (DESIGN.md §6.2).
+     * {@code link} carries its Controller energy in and its power snapshots out.
+     */
+    NetworkHost<NetworkState<ItemKey, BlockPos>> startNetwork(Topology<BlockPos> topology, long gameTime, NetworkKey key,
+                                                              NetworkPower.Config<BlockPos> power,
+                                                              PowerLink<BlockPos> link) {
         long id = nextNetworkId++;
-        return runtime.start(id, new NetworkState<>(id, topology), gameTime);
+        networkKeys.put(id, key);
+        NetworkPower<BlockPos> pool = new NetworkPower<>(registry.networkEnergy(key), power, link);
+        return runtime.start(id, new NetworkState<>(id, topology, pool), gameTime);
     }
 
     CompletableFuture<Void> stopNetwork(NetworkHost<NetworkState<ItemKey, BlockPos>> host) {
-        return runtime.stop(host, this::returnAllUnits);
+        return runtime.stop(host, this::returnEverything);
+    }
+
+    void configurePower(NetworkHost<NetworkState<ItemKey, BlockPos>> host, NetworkPower.Config<BlockPos> config) {
+        runtime.post(host, s -> s.power().configure(config));
+    }
+
+    void removeCapacity(NetworkHost<NetworkState<ItemKey, BlockPos>> host, long amount) {
+        runtime.post(host, s -> s.power().removeCapacity(amount));
     }
 
     void updateTopology(NetworkHost<NetworkState<ItemKey, BlockPos>> host, Topology<BlockPos> topology) {
@@ -141,6 +169,13 @@ public final class RuntimeService {
                 .ifPresent(u -> checkIns.add(new CheckIn(u.id(), s.id(), u.contents()))));
     }
 
+    /** On the network's thread, as it stops: hand back its storage and report its energy. */
+    private void returnEverything(NetworkState<ItemKey, BlockPos> s) {
+        returnAllUnits(s);
+        s.power().collectInbox();
+        energyCheckIns.add(new EnergyCheckIn(s.id(), s.power().stored()));
+    }
+
     /** On the network's thread: hand every mounted unit back (network stopping). */
     private void returnAllUnits(NetworkState<ItemKey, BlockPos> s) {
         for (StorageUnit<ItemKey> unit : s.items().units()) {
@@ -153,6 +188,24 @@ public final class RuntimeService {
         while ((c = checkIns.poll()) != null) {
             registry.checkIn(c.id(), c.networkId(), c.contents());
         }
+        EnergyCheckIn e;
+        while ((e = energyCheckIns.poll()) != null) {
+            NetworkKey key = networkKeys.remove(e.networkId());
+            if (key == null) {
+                continue;
+            }
+            if (controllerGone(key)) {
+                registry.removeNetwork(key); // Controller broken: its energy is lost
+            } else {
+                registry.setNetworkEnergy(key, e.energy()); // unloaded or in conflict: kept
+            }
+        }
+    }
+
+    private boolean controllerGone(NetworkKey key) {
+        ServerLevel level = server.getLevel(key.dimension());
+        return level != null && level.isLoaded(key.controller())
+                && !(level.getBlockState(key.controller()).getBlock() instanceof ControllerBlock);
     }
 
     // ---- network → main ------------------------------------------------------------------------
@@ -187,7 +240,9 @@ public final class RuntimeService {
         }
         List<NetworkHost<NetworkState<ItemKey, BlockPos>>> hosts = new ArrayList<>();
         for (NetworkManager m : NetworkManager.all()) {
-            hosts.addAll(m.hosts());
+            for (NetworkManager.Running r : m.running()) {
+                hosts.add(r.host);
+            }
         }
         List<CompletableFuture<NetworkState.Snapshot<ItemKey>>> futures = new ArrayList<>();
         for (var host : hosts) {
@@ -200,6 +255,10 @@ public final class RuntimeService {
                 long left = Math.max(0, deadline - System.nanoTime());
                 NetworkState.Snapshot<ItemKey> snap = futures.get(i).get(left, TimeUnit.NANOSECONDS);
                 registry.applySnapshot(snap.networkId(), snap.unitContents());
+                NetworkKey key = networkKeys.get(snap.networkId());
+                if (key != null) {
+                    registry.setNetworkEnergy(key, snap.energy());
+                }
             } catch (TimeoutException e) {
                 late++;
             } catch (ExecutionException e) {
@@ -237,14 +296,15 @@ public final class RuntimeService {
         RuntimeService s = instance;
         instance = null;
         for (NetworkManager m : NetworkManager.all()) {
-            for (var host : m.hosts()) {
-                s.runtime.stop(host, s::returnAllUnits);
+            for (NetworkManager.Running r : m.running()) {
+                s.runtime.stop(r.host, s::returnEverything);
             }
         }
         if (!s.runtime.shutdown(RackmountConfig.SHUTDOWN_TIMEOUT_MILLIS.get())) {
             LOGGER.warn("Rackmount network threads did not stop within {} ms", RackmountConfig.SHUTDOWN_TIMEOUT_MILLIS.get());
         }
         s.drainCheckIns();
+        s.energyCheckIns.clear(); // after the final save; the save's snapshot already has this energy
         LOGGER.info("Rackmount network runtime stopped");
     }
 
@@ -266,6 +326,13 @@ public final class RuntimeService {
             sum += mainNanos[i];
         }
         return new long[] {max, n == 0 ? 0 : sum / n};
+    }
+
+    /** Starts a new measurement window for {@link #mainThreadNanos()} (tests, diagnostics). */
+    public void resetMainThreadStats() {
+        java.util.Arrays.fill(mainNanos, 0);
+        statsIndex = 0;
+        statsCount = 0;
     }
 
     public int threadCount() {

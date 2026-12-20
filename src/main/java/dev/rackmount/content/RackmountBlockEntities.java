@@ -1,0 +1,25 @@
+package dev.rackmount.content;
+
+import dev.rackmount.Rackmount;
+import dev.rackmount.content.blockentity.LoadBankRackBlockEntity;
+import dev.rackmount.content.blockentity.UpsRackBlockEntity;
+import java.util.function.Supplier;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.neoforged.neoforge.registries.DeferredRegister;
+
+/** Block entity types. Rack block entities hold settings only and never tick (CLAUDE.md rule 4). */
+public final class RackmountBlockEntities {
+
+    public static final DeferredRegister<BlockEntityType<?>> TYPES =
+            DeferredRegister.create(Registries.BLOCK_ENTITY_TYPE, Rackmount.MOD_ID);
+
+    public static final Supplier<BlockEntityType<LoadBankRackBlockEntity>> LOAD_BANK_RACK = TYPES.register("load_bank_rack",
+            () -> BlockEntityType.Builder.of(LoadBankRackBlockEntity::new, RackmountBlocks.LOAD_BANK_RACK.get()).build(null));
+
+    public static final Supplier<BlockEntityType<UpsRackBlockEntity>> UPS_RACK = TYPES.register("ups_rack",
+            () -> BlockEntityType.Builder.of(UpsRackBlockEntity::new, RackmountBlocks.UPS_RACK.get()).build(null));
+
+    private RackmountBlockEntities() {
+    }
+}

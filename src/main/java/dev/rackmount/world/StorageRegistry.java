@@ -10,12 +10,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderLookup;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
 import net.minecraft.nbt.NbtOps;
 import net.minecraft.nbt.Tag;
 import net.minecraft.resources.RegistryOps;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.saveddata.SavedData;
 import org.slf4j.Logger;
@@ -27,6 +31,9 @@ import org.slf4j.Logger;
  * <p>A unit mounted in a network is "checked out": its live contents belong to that network's
  * thread, and this registry keeps the contents of the last snapshot. A UUID can be checked out by
  * one network at a time, across all levels ("ID conflict").
+ *
+ * <p>It also keeps each network's stored energy, by Controller (DESIGN.md §6.2), so storage and
+ * energy are written from the same snapshot (§14.2).
  *
  * <p>Entries that cannot be decoded (e.g. items of a removed mod) are kept as raw NBT and written
  * back unchanged: nothing is ever deleted by a load.
@@ -45,6 +52,9 @@ public final class StorageRegistry extends SavedData {
     }
 
     private final Map<UUID, Entry> entries = new LinkedHashMap<>();
+    private final Map<NetworkKey, Long> networkEnergy = new LinkedHashMap<>();
+    /** Network entries that could not be read; written back unchanged. */
+    private final List<CompoundTag> undecodableNetworks = new ArrayList<>();
     /** Collects network snapshots right before writing (set by the runtime service). */
     private Runnable beforeSave = () -> { };
 
@@ -131,6 +141,30 @@ public final class StorageRegistry extends SavedData {
         setDirty();
     }
 
+    // ---- network energy ------------------------------------------------------------------------
+
+    /** Energy a network had when last saved or stopped; 0 if unknown. */
+    public long networkEnergy(NetworkKey key) {
+        return networkEnergy.getOrDefault(key, 0L);
+    }
+
+    public void setNetworkEnergy(NetworkKey key, long energy) {
+        if (energy <= 0) {
+            removeNetwork(key);
+            return;
+        }
+        Long old = networkEnergy.put(key, energy);
+        if (old == null || old != energy) {
+            setDirty();
+        }
+    }
+
+    public void removeNetwork(NetworkKey key) {
+        if (networkEnergy.remove(key) != null) {
+            setDirty();
+        }
+    }
+
     /** Raw entries kept because they could not be decoded. */
     public List<CompoundTag> undecodable(UUID id) {
         Entry e = entries.get(id);
@@ -167,8 +201,20 @@ public final class StorageRegistry extends SavedData {
             unit.put("items", items);
             units.add(unit);
         }
+        ListTag networks = new ListTag();
+        for (Map.Entry<NetworkKey, Long> me : networkEnergy.entrySet()) {
+            CompoundTag n = new CompoundTag();
+            n.putString("dimension", me.getKey().dimension().location().toString());
+            n.putLong("pos", me.getKey().controller().asLong());
+            n.putLong("energy", me.getValue());
+            networks.add(n);
+        }
+        for (CompoundTag raw : undecodableNetworks) {
+            networks.add(raw.copy());
+        }
         tag.putInt("format", FORMAT);
         tag.put("units", units);
+        tag.put("networks", networks);
         return tag;
     }
 
@@ -201,6 +247,18 @@ public final class StorageRegistry extends SavedData {
             }
             e.contents = Map.copyOf(contents);
             registry.entries.put(id, e);
+        }
+        ListTag networks = tag.getList("networks", Tag.TAG_COMPOUND);
+        for (int i = 0; i < networks.size(); i++) {
+            CompoundTag n = networks.getCompound(i);
+            ResourceLocation dimension = ResourceLocation.tryParse(n.getString("dimension"));
+            if (dimension == null || !n.contains("pos") || n.getLong("energy") <= 0) {
+                registry.undecodableNetworks.add(n.copy());
+                LOGGER.warn("Keeping unreadable network energy entry: {}", n);
+                continue;
+            }
+            registry.networkEnergy.put(new NetworkKey(ResourceKey.create(Registries.DIMENSION, dimension),
+                    BlockPos.of(n.getLong("pos"))), n.getLong("energy"));
         }
         return registry;
     }

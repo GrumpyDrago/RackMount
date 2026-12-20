@@ -46,6 +46,9 @@ public final class ControllerBlock extends Block implements NetworkBlock {
     @Override
     protected void onRemove(BlockState state, Level level, BlockPos pos, BlockState newState, boolean movedByPiston) {
         NetworkBlocks.removed(state, level, pos, newState);
+        if (!state.is(newState.getBlock()) && level instanceof ServerLevel serverLevel) {
+            NetworkManager.get(serverLevel).controllerRemoved(pos); // its stored energy is lost
+        }
         super.onRemove(state, level, pos, newState, movedByPiston);
     }
 
@@ -69,6 +72,7 @@ public final class ControllerBlock extends Block implements NetworkBlock {
                 t.size(), t.count(NodeKind.CABLE), t.count(NodeKind.SWITCH_RACK)), false);
         player.displayClientMessage(Component.translatable("message.rackmount.controller.ports",
                 ports.used(), ports.capacity()), false);
+        dev.rackmount.content.RackMessages.power(player, manager, pos);
         if (ports.switchesIgnored() > 0) {
             player.displayClientMessage(Component.translatable("message.rackmount.controller.switches_ignored",
                     ports.switchesIgnored()), false);

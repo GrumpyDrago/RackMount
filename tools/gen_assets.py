@@ -21,7 +21,11 @@ NS = "rackmount"
 COLORS = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray",
           "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"]
 CABLES = ["cable"] + [c + "_cable" for c in COLORS]
-STATUSES = ["offline", "online", "conflict", "too_large"]
+STATUSES = ["offline", "online", "no_power", "conflict", "too_large"]
+RACK_STATUSES = ["offline", "online", "no_power", "no_port"]
+RACK_LIGHTS = {"offline": (90, 92, 98), "online": (70, 210, 110), "no_power": (60, 110, 230),
+               "no_port": (235, 155, 40)}
+BATTERY_COLORS = {1: (200, 60, 60), 2: (230, 180, 50), 3: (80, 200, 230)}
 DIRECTIONS = {  # blockstate property -> rotation of the north-facing arm model
     "north": {}, "east": {"y": 90}, "south": {"y": 180}, "west": {"y": 270},
     "up": {"x": 270}, "down": {"x": 90},
@@ -40,8 +44,9 @@ def title(name: str) -> str:
 # ---- PNG ---------------------------------------------------------------------------------------
 
 def write_png(path: Path, pixels) -> None:
-    """pixels: 16 rows of 16 (r, g, b) tuples."""
-    raw = b"".join(b"\x00" + b"".join(struct.pack("BBBB", r, g, b, 255) for r, g, b in row) for row in pixels)
+    """pixels: 16 rows of 16 (r, g, b) or (r, g, b, a) tuples."""
+    raw = b"".join(b"\x00" + b"".join(struct.pack("BBBB", *(p if len(p) == 4 else p + (255,))) for p in row)
+                    for row in pixels)
 
     def chunk(kind: bytes, data: bytes) -> bytes:
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
@@ -91,6 +96,55 @@ def switch_side():
     return px
 
 
+def load_bank_front(light):
+    px = casing()
+    for y in range(3, 13):
+        for x in range(2, 14):
+            px[y][x] = (18, 20, 24) if (x + y) % 2 else (120, 60, 40)
+    for x in range(11, 14):
+        px[1][x] = light
+    return px
+
+
+def ups_front():
+    px = casing()
+    for i, x0 in enumerate((2, 6, 10)):
+        for y in range(3, 13):
+            for x in range(x0, x0 + 3):
+                px[y][x] = (18, 20, 24)
+        for y in range(7, 12):
+            for x in range(x0, x0 + 3):
+                px[y][x] = (90, 200, 90)
+    return px
+
+
+def item_canvas():
+    return [[(0, 0, 0, 0)] * 16 for _ in range(16)]
+
+
+def battery_item(color):
+    px = item_canvas()
+    for y in range(3, 14):
+        for x in range(4, 12):
+            px[y][x] = (40, 42, 48, 255)
+    for x in range(6, 10):
+        px[2][x] = (150, 150, 150, 255)
+    for y in range(5, 12):
+        for x in range(5, 11):
+            px[y][x] = color + (255,)
+    return px
+
+
+def tool_item():
+    px = item_canvas()
+    for i in range(3, 13):
+        px[i][i] = (170, 172, 180, 255)
+        px[i][i + 1 if i < 15 else i] = (120, 122, 130, 255)
+    for y, x in ((2, 2), (2, 4), (4, 2), (3, 3), (12, 12), (13, 13), (13, 11), (11, 13)):
+        px[y][x] = (230, 140, 40, 255)
+    return px
+
+
 def cable_texture():
     """Light grey so the tint shows the dye color; darker edges and a centre stripe."""
     px = [[(214, 214, 214)] * 16 for _ in range(16)]
@@ -124,14 +178,21 @@ def empty_structure(size_x: int, size_y: int, size_z: int, data_version: int) ->
 
 def main() -> int:
     tex = ASSETS / "textures" / "block"
-    lights = {"offline": (90, 92, 98), "online": (70, 210, 110), "conflict": (225, 60, 60),
-              "too_large": (235, 155, 40)}
+    lights = {"offline": (90, 92, 98), "online": (70, 210, 110), "no_power": (60, 110, 230),
+              "conflict": (225, 60, 60), "too_large": (235, 155, 40)}
     for status, light in lights.items():
         write_png(tex / f"controller_{status}.png", controller_texture(light))
     write_png(tex / "switch_rack_front.png", switch_front())
     write_png(tex / "switch_rack_side.png", switch_side())
     write_png(tex / "switch_rack_top.png", casing())
     write_png(tex / "cable.png", cable_texture())
+    for status, light in RACK_LIGHTS.items():
+        write_png(tex / f"load_bank_rack_{status}.png", load_bank_front(light))
+    write_png(tex / "ups_rack_front.png", ups_front())
+    item_tex = ASSETS / "textures" / "item"
+    for tier, color in BATTERY_COLORS.items():
+        write_png(item_tex / f"battery_module_t{tier}.png", battery_item(color))
+    write_png(item_tex / "network_tool.png", tool_item())
 
     models = ASSETS / "models"
     # Controller: one cube per status.
@@ -151,6 +212,27 @@ def main() -> int:
         f"facing={f}": ({"model": f"{NS}:block/switch_rack"} | ({"y": r} if r else {}))
         for f, r in (("north", 0), ("east", 90), ("south", 180), ("west", 270))}})
     write_json(models / "item" / "switch_rack.json", {"parent": f"{NS}:block/switch_rack"})
+
+    # Load Bank Rack: one model per status (front shows the status light).
+    for status in RACK_STATUSES:
+        write_json(models / "block" / f"load_bank_rack_{status}.json", {
+            "parent": "minecraft:block/cube_column",
+            "textures": {"side": f"{NS}:block/load_bank_rack_{status}", "end": f"{NS}:block/switch_rack_top"}})
+    write_json(ASSETS / "blockstates" / "load_bank_rack.json",
+               {"variants": {f"status={s}": {"model": f"{NS}:block/load_bank_rack_{s}"} for s in RACK_STATUSES}})
+    write_json(models / "item" / "load_bank_rack.json", {"parent": f"{NS}:block/load_bank_rack_online"})
+
+    # UPS Rack.
+    write_json(models / "block" / "ups_rack.json", {
+        "parent": "minecraft:block/cube_column",
+        "textures": {"side": f"{NS}:block/ups_rack_front", "end": f"{NS}:block/switch_rack_top"}})
+    write_json(ASSETS / "blockstates" / "ups_rack.json", {"variants": {"": {"model": f"{NS}:block/ups_rack"}}})
+    write_json(models / "item" / "ups_rack.json", {"parent": f"{NS}:block/ups_rack"})
+
+    # Plain items.
+    for name in [f"battery_module_t{t}" for t in BATTERY_COLORS] + ["network_tool"]:
+        write_json(models / "item" / f"{name}.json",
+                   {"parent": "minecraft:item/generated", "textures": {"layer0": f"{NS}:item/{name}"}})
 
     # Cable: core + one arm per connected side, tinted by color (tintindex 0).
     def face(uv, cull=None):
@@ -186,6 +268,23 @@ def main() -> int:
         "block.rackmount.controller": "Controller",
         "block.rackmount.switch_rack": "Switch Rack",
         "block.rackmount.cable": "Network Cable",
+        "block.rackmount.ups_rack": "UPS Rack",
+        "block.rackmount.load_bank_rack": "Load Bank Rack (Creative)",
+        "item.rackmount.battery_module_t1": "Battery Module T1",
+        "item.rackmount.battery_module_t2": "Battery Module T2",
+        "item.rackmount.battery_module_t3": "Battery Module T3",
+        "item.rackmount.network_tool": "Network Tool",
+        "tooltip.rackmount.battery_module": "Adds %s FE to the network pool in a UPS Rack",
+        "message.rackmount.on": "on",
+        "message.rackmount.off": "off",
+        "message.rackmount.rack.settings": "Priority %s, Critical %s",
+        "message.rackmount.rack.info": "%s: %s. Priority %s, Critical %s, %s FE/t, %s ports",
+        "message.rackmount.switch.critical": "Switch Racks are always critical.",
+        "message.rackmount.tool.no_settings": "Nothing to configure here.",
+        "message.rackmount.ups.info": "UPS Rack: %s of %s modules, +%s FE capacity",
+        "message.rackmount.ups.full": "This UPS Rack is full.",
+        "message.rackmount.controller.power": "Power: %s, %s of %s FE stored, using %s FE/t",
+        "message.rackmount.controller.not_running": "This network is not running.",
         "message.rackmount.controller.building": "This network is still being built.",
         "message.rackmount.controller.status": "Network %s: %s blocks (%s cables, %s Switch Racks)",
         "message.rackmount.controller.ports": "Ports: %s of %s used",
@@ -194,13 +293,15 @@ def main() -> int:
         "status.rackmount.online": "online",
         "status.rackmount.conflict": "in conflict (more than one Controller)",
         "status.rackmount.too_large": "too large",
+        "status.rackmount.no_power": "no power",
+        "status.rackmount.no_port": "no free port",
     }
     for c in COLORS:
         lang[f"block.rackmount.{c}_cable"] = f"{title(c)} Network Cable"
     write_json(ASSETS / "lang" / "en_us.json", lang)
 
     # Loot tables: every block drops itself.
-    for name in ["controller", "switch_rack"] + CABLES:
+    for name in ["controller", "switch_rack", "ups_rack", "load_bank_rack"] + CABLES:
         write_json(DATA / NS / "loot_table" / "blocks" / f"{name}.json", {
             "type": "minecraft:block",
             "pools": [{"rolls": 1, "bonus_rolls": 0,
@@ -209,7 +310,7 @@ def main() -> int:
             "random_sequence": f"{NS}:blocks/{name}"})
 
     write_json(DATA / "minecraft" / "tags" / "block" / "mineable" / "pickaxe.json",
-               {"replace": False, "values": [f"{NS}:{n}" for n in ["controller", "switch_rack"] + CABLES]})
+               {"replace": False, "values": [f"{NS}:{n}" for n in ["controller", "switch_rack", "ups_rack", "load_bank_rack"] + CABLES]})
 
     # Empty 9x5x9 GameTest structure. 3955 = Minecraft 1.21.1 data version.
     structure = DATA / NS / "structure" / "empty.nbt"

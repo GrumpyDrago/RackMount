@@ -113,6 +113,7 @@ public final class RuntimeGameTests {
                     // Freeze every network thread. All freezes end at one shared deadline, so a main
                     // thread that waits on networks stalls for seconds instead of microseconds.
                     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                    service(h).resetMainThreadStats(); // measure the frozen ticks, not the 100-network rebuild
                     for (NetworkHost<NetworkState<ItemKey, BlockPos>> host : hosts) {
                         service(h).post(host, s -> {
                             try {

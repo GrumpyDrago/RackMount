@@ -9,6 +9,8 @@ public enum ControllerStatus implements StringRepresentable {
     /** Not part of a built network yet. */
     OFFLINE,
     ONLINE,
+    /** One controller, but the pool cannot pay the infrastructure (DESIGN.md §6.4). */
+    NO_POWER,
     CONFLICT,
     TOO_LARGE;
 

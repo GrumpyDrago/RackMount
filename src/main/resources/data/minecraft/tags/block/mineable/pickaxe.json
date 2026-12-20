@@ -3,6 +3,8 @@
   "values": [
     "rackmount:controller",
     "rackmount:switch_rack",
+    "rackmount:ups_rack",
+    "rackmount:load_bank_rack",
     "rackmount:cable",
     "rackmount:white_cable",
     "rackmount:orange_cable",

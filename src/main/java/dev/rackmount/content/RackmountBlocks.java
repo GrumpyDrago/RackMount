@@ -3,6 +3,8 @@ package dev.rackmount.content;
 import dev.rackmount.Rackmount;
 import dev.rackmount.content.block.CableBlock;
 import dev.rackmount.content.block.ControllerBlock;
+import dev.rackmount.content.block.LoadBankRackBlock;
+import dev.rackmount.content.block.UpsRackBlock;
 import dev.rackmount.content.block.SwitchRackBlock;
 import dev.rackmount.core.network.NodeColor;
 import java.util.Collection;
@@ -29,6 +31,13 @@ public final class RackmountBlocks {
 
     public static final DeferredBlock<SwitchRackBlock> SWITCH_RACK = BLOCKS.registerBlock("switch_rack",
             SwitchRackBlock::new, machine());
+
+    public static final DeferredBlock<UpsRackBlock> UPS_RACK = BLOCKS.registerBlock("ups_rack",
+            UpsRackBlock::new, machine());
+
+    /** Creative-only test load (no recipe). */
+    public static final DeferredBlock<LoadBankRackBlock> LOAD_BANK_RACK = BLOCKS.registerBlock("load_bank_rack",
+            LoadBankRackBlock::new, machine());
 
     /** "cable" (uncolored) and "&lt;dye&gt;_cable" for the 16 colors. */
     public static final Map<NodeColor, DeferredBlock<CableBlock>> CABLES = new EnumMap<>(NodeColor.class);

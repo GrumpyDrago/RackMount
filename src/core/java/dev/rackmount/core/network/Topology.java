@@ -33,12 +33,16 @@ public final class Topology<P> {
     private final Set<P> nodes;
     private final List<P> controllers;
     private final Map<NodeKind, Integer> counts;
+    /** Positions of every block except cables, by kind. */
+    private final Map<NodeKind, List<P>> positions;
     private final Status status;
 
-    private Topology(Set<P> nodes, List<P> controllers, Map<NodeKind, Integer> counts, Status status) {
+    private Topology(Set<P> nodes, List<P> controllers, Map<NodeKind, Integer> counts,
+                     Map<NodeKind, List<P>> positions, Status status) {
         this.nodes = nodes;
         this.controllers = controllers;
         this.counts = counts;
+        this.positions = positions;
         this.status = status;
     }
 
@@ -72,6 +76,7 @@ public final class Topology<P> {
         Set<P> visited = new LinkedHashSet<>();
         List<P> controllers = new ArrayList<>();
         Map<NodeKind, Integer> counts = new EnumMap<>(NodeKind.class);
+        Map<NodeKind, List<P>> positions = new EnumMap<>(NodeKind.class);
         Deque<P> queue = new ArrayDeque<>();
         Map<P, GraphView.Node> known = new HashMap<>();
         visited.add(start);
@@ -83,6 +88,9 @@ public final class Topology<P> {
             P pos = queue.poll();
             GraphView.Node node = known.get(pos);
             counts.merge(node.kind(), 1, Integer::sum);
+            if (node.kind() != NodeKind.CABLE) {
+                positions.computeIfAbsent(node.kind(), k -> new ArrayList<>()).add(pos);
+            }
             if (node.kind() == NodeKind.CONTROLLER) {
                 controllers.add(pos);
             }
@@ -112,6 +120,9 @@ public final class Topology<P> {
                     P rest = queue.poll();
                     GraphView.Node n = known.get(rest);
                     counts.merge(n.kind(), 1, Integer::sum);
+                    if (n.kind() != NodeKind.CABLE) {
+                        positions.computeIfAbsent(n.kind(), k -> new ArrayList<>()).add(rest);
+                    }
                     if (n.kind() == NodeKind.CONTROLLER) {
                         controllers.add(rest);
                     }
@@ -129,7 +140,9 @@ public final class Topology<P> {
         } else {
             status = Status.ONLINE;
         }
-        return new Topology<>(Set.copyOf(visited), List.copyOf(controllers), Map.copyOf(counts), status);
+        Map<NodeKind, List<P>> frozen = new EnumMap<>(NodeKind.class);
+        positions.forEach((k, v) -> frozen.put(k, List.copyOf(v)));
+        return new Topology<>(Set.copyOf(visited), List.copyOf(controllers), Map.copyOf(counts), frozen, status);
     }
 
     public Set<P> nodes() {
@@ -146,6 +159,11 @@ public final class Topology<P> {
 
     public int count(NodeKind kind) {
         return counts.getOrDefault(kind, 0);
+    }
+
+    /** Positions of the blocks of {@code kind}, in discovery order. Empty for {@link NodeKind#CABLE}. */
+    public List<P> positions(NodeKind kind) {
+        return positions.getOrDefault(kind, List.of());
     }
 
     public Status status() {
