@@ -217,10 +217,18 @@ All storage changes go through `StorageTransaction` on the network thread:
 
 A transaction may reserve **several keys** and is all-or-nothing: if any reservation fails, every reservation in the transaction is released (needed for crafting jobs, §9.3 step 4, and batched operations, §7.4).
 
+Details (implemented in `core/storage`, Phase 1):
+- **Keys are generic** in `core` (`NetworkStorage<K>`, one instance per resource kind). `ItemKey`/`FluidKey` live outside `core`.
+- **Both directions reserve.** An extract reservation holds items (still stored, no longer available); an insert reservation holds free space *and* a type slot (not visible until committed). So a commit can never overflow a unit or fail.
+- **Exact vs "up to":** `reserveExtract`/`reserveInsert` are all-or-nothing for the whole transaction (failure → every reservation released, transaction `FAILED`); `reserveExtractUpTo`/`reserveInsertUpTo` take what is there and never fail.
+- **Partial commit:** `reservation.commit(max)` moves at most `max` and releases the rest, returning the amount moved (export remainder, §14.3).
+- **Reservations are pinned to units.** If a unit is unmounted (rack broken, chunk unloaded), open reservations lose the part held in it; the items stay in that unit. `amount()` always shows what is still held and `commit` returns what actually moved, so nothing is duplicated or lost.
+- **Saved contents over the current limits** (config lowered) are kept; such a unit accepts no inserts until it is back within limits.
+
 Rules: an item is never counted in two places; a failed world insert (main thread) always rolls back. Every path that moves items must have a dupe test (§16).
 
 ### 8.4 Priority
-Storage Racks have priority; inserts go to highest-priority server that accepts the item, extracts come from lowest priority first.
+Storage Racks have priority; inserts go to highest-priority server that accepts the item, extracts come from lowest priority first. Ties: for inserts, servers that already hold the key come first (saves type slots), then mount order; for extracts, mount order.
 
 ---
 
@@ -445,6 +453,8 @@ Read docs/DESIGN.md before making changes. It is the source of truth.
 | 2026-12-19 | Mod name: Rackmount, mod id `rackmount` (was working title ServerNet). |
 | 2026-12-19 | Phase 0 toolchain: NeoForge 21.1.268, ModDevGradle 2.0.151, Parchment 2024.11.17, Gradle 9.2.1 (checksum-pinned wrapper), JUnit 6.1.3. Base package `dev.rackmount`. License SPDX id `LGPL-3.0-only`. |
 | 2026-12-19 | `core` is an isolated Gradle source set rather than a subproject: simpler with ModDevGradle (one mod, one jar) while still keeping Minecraft off its classpath. |
+| 2026-12-19 | Storage transactions (§8.3): inserts reserve space and a type slot; partial commit per reservation; reservations pinned to units and shrink on unmount; insert ties prefer servers already holding the key. |
+| 2026-12-19 | Property-based dupe tests use a seeded random harness in JUnit (1,000 seeds × 400 steps) instead of a library: jqwik targets JUnit 5 and is unverified with JUnit 6. Failures report their seed for exact replay. |
 
 ---
 
