@@ -364,6 +364,7 @@ Storage Racks have a **storage priority** (−99..99, default 0, set in the rack
 | Effect drain budget per tick | 2 ms |
 | Save snapshot timeout | 500 ms (total, all networks) |
 | Shutdown timeout | 5,000 ms |
+| Admin command permission level / list page / profiler refresh | 2 / 10 lines / 20 ticks |
 
 Pack makers also get: server-type allow/deny list, global energy multiplier, global speed multiplier.
 
@@ -372,9 +373,16 @@ Pack makers also get: server-type allow/deny list, global energy multiplier, glo
 ## 12. Mod compatibility
 
 - **Required:** NeoForge only.
-- **Optional (soft):** Mekanism (machine servers + chemical storage), JEI/EMI (recipe display + pattern encoding transfer), Jade/WTHIT (status tooltips).
-- Every integration lives in `compat.<modid>`, guarded by `ModList.isLoaded`, with `compileOnly` dependencies.
-- **Mekanism (Phase 10, built against 10.7.19 for 1.21.1; `mods.toml` optional dependency `[10.7.19,10.8)`):** compiles against the API jar only; dev runs and GameTests load the full mod unless `-PwithoutMekanism` (CI runs the GameTests both ways). `compat.mekanism.MekanismCompat.init` installs the `ChemicalBridge`, registers the four handlers (§7.3), the Interface Rack's chemical handler and the Mekanism GameTests (through `RegisterGameTestsEvent`, since NeoForge loads every `@GameTestHolder` class). Mekanism's chemical capability (`mekanism:chemical_handler`) is not in its API jar; the same capability is created by name (capabilities are cached by name and type). Chemicals: storage servers (§3.2), Interface Rack import/export (§14.3), a Terminal Chemicals tab (fill/pour Mekanism chemical tank items; a tank item moves at most its rate, 1,000 mB for a basic one, per click), Machine Rack tanks (§7.3).
+- **Optional (soft):** Mekanism (machine servers + chemical storage), JEI and EMI (pattern encoding transfer, recipe lookup, ghost drags), Jade (status tooltips). WTHIT is not supported (Phase 11 decision).
+- Every integration lives in `compat.<modid>`, guarded by `ModList.isLoaded` or found only by the other mod's own annotation scan (JEI `@JeiPlugin`, EMI `@EmiEntrypoint`, Jade `@WailaPlugin`), with `compileOnly` dependencies.
+- **JEI and EMI (Phase 11, built against JEI 19.76.1.484 and EMI 1.1.24 for 1.21.1; `mods.toml` optional, client side):** both plugins share `client.RecipeTransfer`, which needs no viewer class.
+  - *Pattern transfer:* the viewer's "+" on any recipe while a Pattern Terminal is open sends a `PatternTransferPayload` (only ghost copies are set; no item moves). A vanilla crafting recipe fills the 3×3 grid in crafting mode. Any other recipe switches to processing and picks a server type: those whose `recipe_types` has the recipe's type (recipe holders, which vanilla and Mekanism viewer recipes are), else those whose `machine_item` is one of the viewer's catalysts / workstations; the selected type is kept if it fits, else the first in id order. Item inputs fill the input ghosts in order with their counts (non-item inputs such as chemicals are skipped: the Machine Rack tank supplies them); per slot, the alternative the network holds most of is taken. The output choice that makes the recipe's main output is selected. The server resolves the pattern as for hand-made ones; a recipe no server type makes shows an error in the viewer and changes nothing.
+  - *Ghost drags:* items (fluids as their bucket) drag onto encoder inputs and Interface Rack export filters (`GhostSlotPayload`, `GhostMenu`).
+  - *Lookup:* R / U work on the Terminal's network grid (items and fluids).
+  - Each Machine Server type is its own entry (JEI subtype interpreter, EMI comparison on `server_type`); Chemical Storage Servers are hidden without Mekanism.
+  - Dev runs load JEI by default (`-Pviewer=emi` or `none`).
+- **Jade (Phase 11, built against 15.11.0; optional, both sides):** a server data provider (run on the main thread: Jade hands requests to it) writes `world.BlockInfo`: network id and state on every network block; the Controller's size, ports, cost and energy; a rack's draw and ports; a Machine Rack's status, progress, server and tank; a Storage Rack's mounted servers. Jade matches providers by class and superclass, so every block class is registered. Dev runs and GameTests load Jade unless `-PwithoutCompat` (which also drops Mekanism and the viewer; CI runs the GameTests with everything and with nothing).
+- **Mekanism (Phase 10, built against 10.7.19 for 1.21.1; `mods.toml` optional dependency `[10.7.19,10.8)`):** compiles against the API jar only; dev runs and GameTests load the full mod unless `-PwithoutMekanism` or `-PwithoutCompat` (CI runs the GameTests with and without it). `compat.mekanism.MekanismCompat.init` installs the `ChemicalBridge`, registers the four handlers (§7.3), the Interface Rack's chemical handler and the Mekanism GameTests (through `RegisterGameTestsEvent`, since NeoForge loads every `@GameTestHolder` class). Mekanism's chemical capability (`mekanism:chemical_handler`) is not in its API jar; the same capability is created by name (capabilities are cached by name and type). Chemicals: storage servers (§3.2), Interface Rack import/export (§14.3), a Terminal Chemicals tab (fill/pour Mekanism chemical tank items; a tank item moves at most its rate, 1,000 mB for a basic one, per click), Machine Rack tanks (§7.3).
 - Blocks/items are **always registered** (registries must match between client and server). Mod-dependent items (e.g. Chemical Storage Server) are hidden from creative tabs / JEI and have no recipe when the mod is absent.
 - **Not supported:** Create.
 
@@ -415,6 +423,9 @@ rackmount/
   compat/
     mekanism/
     jei/
+    emi/
+    jade/
+  command/         # /rackmount admin commands
   config/
 ```
 
@@ -481,6 +492,21 @@ Each phase ends with its acceptance criteria passing. Don't start the next phase
 
 ### 16.4 Dupe checklist (run every release)
 Break rack mid-operation · break storage rack mid-extract · power loss mid-craft · server crash (kill process) mid-job · chunk unload mid-export · creative-copied storage server · two players extracting the last item simultaneously · cancel job during final step.
+
+### 16.5 Admin commands and profiler (Phase 11)
+`/rackmount` needs permission level `admin.permissionLevel` (default 2). Networks are named by the runtime id `/rackmount networks` shows (click an id to fill in its info command); ids are given when a network starts and change when it restarts. Everything runs on the main thread from `world.NetworkAdmin`; a network's storage totals are asked of its thread and printed when they come back.
+
+| Command | Does |
+|---|---|
+| `networks [page]` | Every network of every loaded level, running ones first: id (`-` if not running), dimension, Controller (or a block of it), size in blocks, ports used / capacity, cost (energy taken in its last tick, FE/t), state. `admin.listPageSize` lines a page. |
+| `network <id> info` | The line above, block counts, racks without a port, energy, Machine Racks, mounted servers, open Terminals, jobs, Interface transfers, thread and tick times, dropped ticks; then its storage (servers, types, totals per kind, open reservations). |
+| `network <id> restart` | Stops the network as a server stop does and lets the next rebuild start it again from saved state. |
+| `network <id> tp` | Teleports the player on top of the Controller (any dimension). |
+| `network <id> jobs` / `jobs cancel <job>` | Lists its crafting jobs; cancels one as a Terminal's Cancel does (its items go back). |
+| `storage list [page]` / `inspect <uuid>` / `purge <uuid>` | Storage Server data in the registry (§8.2): kind, types, amount, where mounted; one unit's contents (most first); purge deletes a unit's data, refused while it is mounted (a server item with that id then starts empty). |
+| `profiler` | Opens the profiler screen. |
+
+**Profiler.** Each network's thread times every tick it runs and publishes, after each pass, an immutable `TickStats` (ticks run, ticks dropped by catch-up, last tick, mean and peak over the last 100 ticks); anyone reads it without a query. The main thread times its own work per network the same way. The screen (client) lists every network: id, Controller, size, ports, cost, main ms and network ms (mean / peak), dropped ticks; plus Rackmount's total main-thread time, network threads and queued tasks. The server sends it every `admin.profilerRefreshTicks` (20) while it is open; columns sort on click; clicking a network fills in its info command. Networks dropping ticks or without power show red.
 
 ---
 
@@ -568,6 +594,8 @@ Read docs/DESIGN.md before making changes. It is the source of truth.
 | 2026-12-20 | Phase 10: chemicals are network storage: Chemical Storage Servers T1–T4, Interface Rack import/export and a Terminal Chemicals tab. A Machine Rack using chemicals has its own tank the network keeps filled; an operation takes items and chemical in one step. Per-tick chemical use costs per-tick amount × ticks per operation, like Mekanism. |
 | 2026-12-20 | Phase 10: Mekanism handlers cover the ore chain up to 4x (enricher, crusher, energized smelter, purifier, injector, compressor, infuser) plus combiner and precision sawmill (byproduct by chance, rolled when applied; seeded per-rack RNG dropped). `ChemicalKey` is a chemical id outside `compat`, with a `ChemicalBridge` interface, so storage needs no Mekanism classes. |
 | 2026-12-20 | Phase 10: build against Mekanism 10.7.19's API (`compileOnly`); dev runs and GameTests load Mekanism unless `-PwithoutMekanism`, and CI runs the GameTests with and without it. Packet protocol version 5 (chemical lists in Terminal contents). The Terminal shows icon tabs when Mekanism is present (four tabs do not fit as words). |
+| 2026-12-20 | Phase 11: JEI and EMI both supported (pattern transfer, ghost drags, grid lookup), sharing viewer-free client code; Jade only (WTHIT dropped). A viewer recipe picks its server type by recipe type, else by catalyst / workstation item = `machine_item`. |
+| 2026-12-20 | Phase 11: admin commands name networks by runtime id; `/rackmount profiler` opens a live client screen fed by the server while open. Network threads publish immutable tick statistics after each pass (no query needed). Packet protocol version 6. |
 | 2026-12-20 | Phase 8: BUILD is judged per connected component on every rebuild (core `NetworkIndex.Access`): unauthorized blocks are walls, and a second Security Rack is excluded the same way, so a network never has two rulers and no block is in two networks. |
 
 ---

@@ -283,4 +283,52 @@ class NetworkRuntimeTest {
         assertTrue(p95 < TimeUnit.MILLISECONDS.toNanos(5), "p95 main tick " + p95 / 1000 + " µs");
         assertTrue(errors.isEmpty());
     }
+
+    /**
+     * The profiler's numbers: every tick is timed with the runtime's clock; the mean and the peak
+     * are over the last {@value TickStats#WINDOW} ticks; dropped ticks are counted; anyone can read
+     * the published stats without asking the network thread.
+     */
+    @Test
+    void tickStatsArePublished() throws Exception {
+        java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong();
+        java.util.concurrent.atomic.AtomicLong cost = new java.util.concurrent.atomic.AtomicLong(1_000);
+        runtime = new NetworkRuntime<>(1, 5, "test-net", (st, tick) -> now.addAndGet(cost.get()), errors::add, now::get);
+        NetworkHost<State> host = runtime.start(1, new State(), 0);
+        assertEquals(TickStats.NONE, runtime.stats(host));
+
+        runtime.tick(host, 1);
+        await(runtime.query(host, st -> 0));
+        TickStats one = runtime.stats(host);
+        assertEquals(1, one.ticksRun());
+        assertEquals(1, one.lastTick());
+        assertEquals(1_000, one.meanNanos());
+        assertEquals(1_000, one.peakNanos());
+
+        CountDownLatch release = freeze(host);
+        runtime.tick(host, 13); // 12 missed, at most 5 run
+        release.countDown();
+        await(runtime.query(host, st -> 0));
+        TickStats late = runtime.stats(host);
+        assertEquals(6, late.ticksRun());
+        assertEquals(7, late.ticksDropped());
+        assertEquals(13, late.lastTick());
+
+        cost.set(9_000);
+        runtime.tick(host, 14); // one slow tick
+        await(runtime.query(host, st -> 0));
+        TickStats slow = runtime.stats(host);
+        assertEquals(9_000, slow.peakNanos());
+        assertEquals((6 * 1_000 + 9_000) / 7, slow.meanNanos());
+
+        cost.set(2_000);
+        for (long t = 15; t < 15 + TickStats.WINDOW; t++) {
+            runtime.tick(host, t);
+            await(runtime.query(host, st -> 0));
+        }
+        TickStats later = runtime.stats(host);
+        assertEquals(2_000, later.peakNanos(), "the slow tick left the window");
+        assertEquals(2_000, later.meanNanos());
+        assertTrue(errors.isEmpty(), errors.toString());
+    }
 }

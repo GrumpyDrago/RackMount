@@ -459,6 +459,16 @@ public final class RuntimeService {
         return runtime.threadCount();
     }
 
+    /** A network's latest published tick statistics (never blocks). */
+    public dev.rackmount.core.runtime.TickStats stats(NetworkHost<RackNetwork> host) {
+        return runtime.stats(host);
+    }
+
+    /** Tasks waiting on all network threads. */
+    public int queuedTasks() {
+        return runtime.queuedTasks();
+    }
+
     private static void requireMainThread(MinecraftServer server) {
         if (!server.isSameThread()) {
             throw new IllegalStateException("RuntimeService may only be used on the server thread");

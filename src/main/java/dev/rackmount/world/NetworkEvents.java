@@ -36,6 +36,9 @@ public final class NetworkEvents {
         gameBus.addListener((net.neoforged.neoforge.event.AddReloadListenerEvent e) ->
                 e.addListener(new dev.rackmount.data.ServerTypes.Loader()));
         gameBus.addListener(NetworkEvents::onDatapackSync);
+        if (PACE_TESTS) {
+            dev.rackmount.gametest.MockPlayers.register(gameBus); // GameTest server only
+        }
         // Last, and only if no one cancelled it: the block really stays (DESIGN.md §10, BUILD).
         gameBus.addListener(net.neoforged.bus.api.EventPriority.LOWEST, false,
                 net.neoforged.neoforge.event.level.BlockEvent.EntityPlaceEvent.class, NetworkEvents::onPlace);
@@ -90,6 +93,7 @@ public final class NetworkEvents {
             manager.tick(service);
         }
         service.endOfTick(start);
+        Profiler.tick(event.getServer());
         if (PACE_TESTS) {
             service.paceForTests(20);
         }
@@ -126,6 +130,7 @@ public final class NetworkEvents {
     /** After the final save and level unloads: stop the network threads. */
     private static void onServerStopped(ServerStoppedEvent event) {
         CHUNK_CHANGES.clear();
+        Profiler.forgetAll();
         RuntimeService.shutdown(event.getServer());
         NetworkManager.forgetAll();
     }

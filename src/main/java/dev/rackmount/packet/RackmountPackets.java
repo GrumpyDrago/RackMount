@@ -1,6 +1,7 @@
 package dev.rackmount.packet;
 
 import dev.rackmount.content.menu.ControllerMenu;
+import dev.rackmount.content.menu.GhostMenu;
 import dev.rackmount.content.menu.TerminalMenu;
 import dev.rackmount.data.ServerTypes;
 import net.minecraft.server.level.ServerPlayer;
@@ -15,7 +16,7 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
  */
 public final class RackmountPackets {
 
-    private static final String VERSION = "5";
+    private static final String VERSION = "6";
 
     private RackmountPackets() {
     }
@@ -48,6 +49,32 @@ public final class RackmountPackets {
         });
         registerMachines(registrar);
         registerCrafting(registrar);
+        registerViewers(registrar);
+    }
+
+    /** Recipe viewers (Phase 11) and the profiler. */
+    private static void registerViewers(PayloadRegistrar registrar) {
+        registrar.playToServer(PatternTransferPayload.TYPE, PatternTransferPayload.STREAM_CODEC, (payload, context) -> {
+            TerminalMenu menu = openTerminal(context.player(), payload.containerId());
+            if (menu != null) {
+                menu.transfer(context.player(), payload);
+            }
+        });
+        registrar.playToServer(GhostSlotPayload.TYPE, GhostSlotPayload.STREAM_CODEC, (payload, context) -> {
+            Player player = context.player();
+            if (player != null && player.containerMenu instanceof GhostMenu menu
+                    && player.containerMenu.containerId == payload.containerId()
+                    && payload.slot() >= 0 && payload.slot() < player.containerMenu.slots.size()) {
+                menu.setGhost(payload.slot(), payload.stack());
+            }
+        });
+        registrar.playToClient(ProfilerPayload.TYPE, ProfilerPayload.STREAM_CODEC,
+                (payload, context) -> dev.rackmount.client.ClientPackets.profiler(payload));
+        registrar.playToServer(ProfilerPayload.Closed.TYPE, ProfilerPayload.Closed.STREAM_CODEC, (payload, context) -> {
+            if (context.player() instanceof ServerPlayer player) {
+                dev.rackmount.world.Profiler.closed(player);
+            }
+        });
     }
 
     private static void registerCrafting(PayloadRegistrar registrar) {

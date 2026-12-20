@@ -43,7 +43,29 @@ repositories {
         url = 'https://modmaven.dev/'
         content { includeGroup 'mekanism' }
     }
+    // JEI, EMI and Jade (optional compat, DESIGN.md §12).
+    maven {
+        url = 'https://maven.blamejared.com/'
+        content {
+            includeGroup 'mezz.jei'
+            includeGroup 'net.mezzdev.config'
+        }
+    }
+    maven {
+        url = 'https://maven.terraformersmc.com/releases/'
+        content { includeGroup 'dev.emi' }
+    }
+    maven {
+        url = 'https://api.modrinth.com/maven'
+        content { includeGroup 'maven.modrinth' }
+    }
 }
+
+// Optional mods loaded in dev runs and GameTests (CLAUDE.md rule 7: compat code only compiles
+// against them). -PwithoutCompat drops all of them; -PwithoutMekanism only Mekanism.
+// -Pviewer=jei (default), emi or none picks the recipe viewer.
+def withCompat = !project.hasProperty('withoutCompat')
+def viewer = withCompat ? (project.findProperty('viewer') ?: 'jei') : 'none'
 
 dependencies {
     implementation sourceSets.core.output
@@ -51,8 +73,19 @@ dependencies {
     // Compat code compiles against Mekanism's API only (CLAUDE.md rule 7). The dev runs and the
     // GameTests load the full mod unless -PwithoutMekanism is given (CI runs both).
     compileOnly "mekanism:Mekanism:${mekanism_version}:api"
-    if (!project.hasProperty('withoutMekanism')) {
+    if (withCompat && !project.hasProperty('withoutMekanism')) {
         runtimeOnly "mekanism:Mekanism:${mekanism_version}"
+    }
+    compileOnly "mezz.jei:jei-${minecraft_version}-neoforge-api:${jei_version}"
+    compileOnly "dev.emi:emi-neoforge:${emi_version}:api"
+    compileOnly "maven.modrinth:jade:${jade_version}"
+    if (viewer == 'jei') {
+        runtimeOnly "mezz.jei:jei-${minecraft_version}-neoforge:${jei_version}"
+    } else if (viewer == 'emi') {
+        runtimeOnly "dev.emi:emi-neoforge:${emi_version}"
+    }
+    if (withCompat) {
+        runtimeOnly "maven.modrinth:jade:${jade_version}"
     }
 
     coreTestImplementation platform("org.junit:junit-bom:${junit_version}")

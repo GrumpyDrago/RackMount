@@ -599,4 +599,22 @@ public final class MekanismGameTests {
         return target(h).amount(OXYGEN) + iface(h).bufferedChemicalAmount() + rack(h, machine).tankAmount()
                 + 200L * count(rack(h, machine), mek("clump_iron"));
     }
+
+    /**
+     * Phase 11: a Mekanism recipe from JEI or EMI picks the Mekanism server type, by recipe type
+     * (Mekanism's viewer recipes are recipe holders) or else by machine (catalyst / workstation).
+     */
+    @GameTest(template = "empty", templateNamespace = NS, batch = "mekanism10", timeoutTicks = 100)
+    public static void viewerTransferPicksMekanismTypes(GameTestHelper h) {
+        var all = dev.rackmount.data.ServerTypes.all();
+        ResourceLocation crusher = ResourceLocation.fromNamespaceAndPath(Rackmount.MOD_ID, "mekanism_crusher");
+        ResourceLocation enricher = ResourceLocation.fromNamespaceAndPath(Rackmount.MOD_ID, "mekanism_enrichment_chamber");
+        List<ResourceLocation> byType = TerminalMenu.typesFor(all, Optional.of(ResourceLocation.fromNamespaceAndPath("mekanism", "crushing")),
+                List.of());
+        h.assertTrue(byType.equals(List.of(crusher)), "crushing picks " + byType);
+        List<ResourceLocation> byMachine = TerminalMenu.typesFor(all, Optional.empty(),
+                List.of(ResourceLocation.fromNamespaceAndPath("mekanism", "enrichment_chamber")));
+        h.assertTrue(byMachine.equals(List.of(enricher)), "the enrichment chamber picks " + byMachine);
+        h.succeed();
+    }
 }

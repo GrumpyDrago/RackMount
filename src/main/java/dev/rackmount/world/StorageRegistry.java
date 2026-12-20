@@ -186,6 +186,36 @@ public final class StorageRegistry extends SavedData {
         setDirty();
     }
 
+    // ---- admin (DESIGN.md §8.2) -----------------------------------------------------------------
+
+    /** Every unit's id, in the order they were first seen. */
+    public List<UUID> ids() {
+        return List.copyOf(entries.keySet());
+    }
+
+    /** Amount stored in a unit (as of the last snapshot if mounted). */
+    public long storedTotal(UUID id) {
+        long sum = 0;
+        for (long v : contents(id).values()) {
+            sum += v;
+        }
+        return sum;
+    }
+
+    /**
+     * Deletes a unit's data ({@code /rackmount storage purge}). Refused while a network has it
+     * mounted. A Storage Server item with this id, if one still exists, starts empty.
+     */
+    public boolean purge(UUID id) {
+        Entry e = entries.get(id);
+        if (e == null || e.checkedOutBy != 0) {
+            return false;
+        }
+        entries.remove(id);
+        setDirty();
+        return true;
+    }
+
     // ---- network energy ------------------------------------------------------------------------
 
     /** Energy a network had when last saved or stopped; 0 if unknown. */

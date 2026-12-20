@@ -39,6 +39,8 @@ public final class Rackmount {
         modBus.addListener(RackmountPackets::register);
         RackmountItems.TABS.register(modBus);
         NetworkEvents.register(NeoForge.EVENT_BUS);
+        NeoForge.EVENT_BUS.addListener((net.neoforged.neoforge.event.RegisterCommandsEvent e) ->
+                dev.rackmount.command.RackmountCommands.register(e.getDispatcher()));
         if (ModList.get().isLoaded("mekanism")) {
             dev.rackmount.compat.mekanism.MekanismCompat.init(modBus); // only class-loaded with Mekanism (rule 7)
         }

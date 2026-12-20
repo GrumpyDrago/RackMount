@@ -6,6 +6,7 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.LongSupplier;
 
 /**
  * The network threads (DESIGN.md §14.2). A fixed pool of workers; each network is pinned to one
@@ -35,6 +36,7 @@ public final class NetworkRuntime<S> {
     private final List<Worker> workers = new ArrayList<>();
     private final TickHandler<S> tickHandler;
     private final int maxCatchUpTicks;
+    private final LongSupplier clock;
     private volatile boolean shutDown;
 
     /**
@@ -44,6 +46,13 @@ public final class NetworkRuntime<S> {
      */
     public NetworkRuntime(int threads, int maxCatchUpTicks, String threadName, TickHandler<S> tickHandler,
                           Consumer<Throwable> errorHandler) {
+        this(threads, maxCatchUpTicks, threadName, tickHandler, errorHandler, System::nanoTime);
+    }
+
+    /** As above, timing ticks with {@code clock} (nanoseconds; tests). */
+    public NetworkRuntime(int threads, int maxCatchUpTicks, String threadName, TickHandler<S> tickHandler,
+                          Consumer<Throwable> errorHandler, LongSupplier clock) {
+        this.clock = Objects.requireNonNull(clock, "clock");
         if (threads < 1) {
             throw new IllegalArgumentException("threads must be >= 1: " + threads);
         }
@@ -156,11 +165,17 @@ public final class NetworkRuntime<S> {
         }
         long run = Math.min(missed, maxCatchUpTicks);
         host.ticksDropped += missed - run;
-        for (long t = target - run + 1; t <= target; t++) {
-            tickHandler.tick(host.state, t);
-            host.ticksRun++;
+        try {
+            for (long t = target - run + 1; t <= target; t++) {
+                long start = clock.getAsLong();
+                tickHandler.tick(host.state, t);
+                host.recordTick(clock.getAsLong() - start);
+                host.ticksRun++;
+            }
+            host.lastTick = target;
+        } finally {
+            host.publishStats();
         }
-        host.lastTick = target;
     }
 
     /** Ticks run and dropped so far. Read on the network's thread for an exact value. */
@@ -168,6 +183,14 @@ public final class NetworkRuntime<S> {
         CompletableFuture<long[]> result = new CompletableFuture<>();
         host.worker.submit(() -> result.complete(new long[] {host.ticksRun, host.ticksDropped, host.lastTick}));
         return result;
+    }
+
+    /**
+     * The network's latest published tick statistics (any thread, never blocks): what its thread
+     * had after its last tick pass.
+     */
+    public TickStats stats(NetworkHost<S> host) {
+        return host.stats;
     }
 
     /** Asserts that the caller is this network's thread and returns its state (for helpers). */

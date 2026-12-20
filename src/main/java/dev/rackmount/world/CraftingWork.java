@@ -516,7 +516,16 @@ final class CraftingWork {
         if (NetworkManager.get(level).denied(s.player, s.terminal, Permission.CRAFT)) {
             return;
         }
-        job(level, jobId).ifPresent(job -> {
+        cancel(level, jobId);
+    }
+
+    /**
+     * Cancels a job (a Terminal or an admin command): no more crafts start; running batches end;
+     * its items go back to storage. False if there is no such job.
+     */
+    boolean cancel(ServerLevel level, long jobId) {
+        Optional<CraftJob<ItemKey, EncodedPattern>> found = job(level, jobId);
+        found.ifPresent(job -> {
             running.machines.dropLends(jobId);
             job.cancel();
             JobState st = states.get(jobId);
@@ -526,6 +535,7 @@ final class CraftingWork {
             CraftingJobs.get(level.getServer()).changed();
         });
         running.terminals.sendJobs(views(CraftingJobs.get(level.getServer()).jobs(running.key)));
+        return found.isPresent();
     }
 
     // ---- views ----------------------------------------------------------------------------------------

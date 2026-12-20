@@ -1,0 +1,111 @@
+package dev.rackmount.world;
+
+import dev.rackmount.content.blockentity.MachineRackBlockEntity;
+import dev.rackmount.content.blockentity.RackBlockEntity;
+import dev.rackmount.content.blockentity.ServerSlotState;
+import dev.rackmount.content.blockentity.StorageRackBlockEntity;
+import dev.rackmount.content.block.ControllerBlock;
+import dev.rackmount.storage.ChemicalBridge;
+import dev.rackmount.storage.ChemicalKey;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import net.minecraft.ChatFormatting;
+import net.minecraft.core.BlockPos;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.level.block.entity.BlockEntity;
+
+/**
+ * What a block-tooltip mod (Jade) shows for a Rackmount block (DESIGN.md §12): written on the
+ * main thread from what the server knows, turned into lines on the client. No Jade class here,
+ * so it is tested without Jade.
+ */
+public final class BlockInfo {
+
+    private BlockInfo() {
+    }
+
+    /** Server side (main thread): the facts about the block at {@code pos}. */
+    public static void write(ServerLevel level, BlockPos pos, BlockEntity be, CompoundTag tag) {
+        NetworkAdmin.at(level, pos).ifPresent(s -> {
+            tag.putLong("net_id", s.id());
+            tag.putString("net_status", s.running() ? (s.online() ? "online" : "no_power")
+                    : s.status().name().toLowerCase(Locale.ROOT));
+            if (level.getBlockState(pos).getBlock() instanceof ControllerBlock) {
+                tag.putInt("net_size", s.size());
+                tag.putLong("ports_used", s.portsUsed());
+                tag.putLong("ports_cap", s.portsCapacity());
+                tag.putLong("cost", s.cost());
+                tag.putLong("stored", s.stored());
+                tag.putLong("capacity", s.capacity());
+            }
+        });
+        if (be instanceof RackBlockEntity rack) {
+            tag.putLong("draw", rack.draw());
+            tag.putInt("ports", rack.ports());
+        }
+        if (be instanceof MachineRackBlockEntity machine) {
+            tag.putString("machine", machine.status().key());
+            tag.putInt("progress", machine.progress());
+            machine.type().ifPresent(t -> tag.putString("machine_item", t.machineItem().toString()));
+            machine.tankKey().ifPresent(k -> {
+                tag.putString("tank", k.id().toString());
+                tag.putLong("tank_amount", machine.tankAmount());
+            });
+        }
+        if (be instanceof StorageRackBlockEntity storage) {
+            int mounted = 0;
+            int servers = 0;
+            for (int i = 0; i < storage.slots().getContainerSize(); i++) {
+                ServerSlotState state = storage.slotState(i);
+                if (state != ServerSlotState.EMPTY) {
+                    servers++;
+                }
+                if (state == ServerSlotState.MOUNTED) {
+                    mounted++;
+                }
+            }
+            tag.putInt("servers", servers);
+            tag.putInt("mounted", mounted);
+        }
+    }
+
+    /** Client side: the tooltip lines for what {@link #write} wrote. */
+    public static List<Component> lines(CompoundTag tag) {
+        List<Component> out = new ArrayList<>();
+        if (tag.contains("net_status")) {
+            long id = tag.getLong("net_id");
+            Component state = Component.translatable("commands.rackmount.state." + tag.getString("net_status"));
+            out.add(id > 0 ? Component.translatable("jade.rackmount.network", id, state)
+                    : Component.translatable("jade.rackmount.network.inert", state).withStyle(ChatFormatting.GRAY));
+        }
+        if (tag.contains("net_size")) {
+            out.add(Component.translatable("jade.rackmount.controller", tag.getInt("net_size"), tag.getLong("ports_used"),
+                    tag.getLong("ports_cap"), tag.getLong("cost")));
+            out.add(Component.translatable("jade.rackmount.energy", tag.getLong("stored"), tag.getLong("capacity")));
+        }
+        if (tag.contains("draw")) {
+            out.add(Component.translatable("jade.rackmount.rack", tag.getLong("draw"), tag.getInt("ports")));
+        }
+        if (tag.contains("machine")) {
+            Component status = Component.translatable("gui.rackmount.machine.status." + tag.getString("machine"));
+            out.add(Component.translatable("jade.rackmount.machine", status, tag.getInt("progress") / 10));
+            if (tag.contains("machine_item")) {
+                out.add(Component.translatable("jade.rackmount.machine_type", net.minecraft.core.registries.BuiltInRegistries.ITEM
+                        .get(ResourceLocation.parse(tag.getString("machine_item"))).getDescription()));
+            }
+            if (tag.contains("tank")) {
+                ChemicalKey key = new ChemicalKey(ResourceLocation.parse(tag.getString("tank")));
+                out.add(Component.translatable("gui.rackmount.machine.tank", ChemicalBridge.get().name(key),
+                        tag.getLong("tank_amount")));
+            }
+        }
+        if (tag.contains("servers")) {
+            out.add(Component.translatable("jade.rackmount.storage", tag.getInt("mounted"), tag.getInt("servers")));
+        }
+        return out;
+    }
+}

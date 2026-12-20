@@ -305,6 +305,36 @@ public final class CraftingGameTests {
 
     // ---- acceptance: cancel returns everything ----------------------------------------------------
 
+    /** {@code /rackmount network <id> jobs cancel <job>} works as a Terminal's Cancel (Phase 11). */
+    @GameTest(template = "empty", batch = "crafting9", timeoutTicks = 1200)
+    public static void adminCommandCancelsJob(GameTestHelper h) {
+        build(h, true);
+        addPatterns(h, ironIngot());
+        State st = new State();
+        long[] network = new long[1];
+        requestCraft(h, st, Map.of(Items.RAW_IRON, 3L), Items.IRON_INGOT, 3)
+                .thenExecute(() -> start(h, st))
+                .thenWaitUntil(() -> h.assertTrue(machine(h, FURNACE).status() == MachineStatus.CRAFTING,
+                        "furnace not running the batch"))
+                .thenExecute(() -> {
+                    network[0] = dev.rackmount.world.NetworkAdmin.at(h.getLevel(), h.absolutePos(CONTROLLER)).orElseThrow().id();
+                    var server = h.getLevel().getServer();
+                    var source = server.createCommandSourceStack().withPermission(4).withSuppressedOutput();
+                    var jobs = dev.rackmount.world.NetworkAdmin.jobs(server, network[0]).orElseThrow();
+                    h.assertTrue(jobs.size() == 1 && jobs.get(0).target().equals(key(Items.IRON_INGOT)), "jobs " + jobs);
+                    server.getCommands().performPrefixedCommand(source,
+                            "rackmount network " + network[0] + " jobs cancel " + onlyJob(h).job().id());
+                })
+                .thenWaitUntil(() -> noJobs(h))
+                .thenWaitUntil(() -> expectStored(h, st.probe, Map.of(Items.RAW_IRON, 3L)))
+                .thenExecute(() -> {
+                    h.assertTrue(dev.rackmount.world.NetworkAdmin.cancelJob(h.getLevel().getServer(), network[0], 12345)
+                            .equals(java.util.Optional.of(false)), "cancelled a job that does not exist");
+                    removePlayer(h, st.player);
+                })
+                .thenSucceed();
+    }
+
     @GameTest(template = "empty", batch = "crafting9", timeoutTicks = 1200)
     public static void cancelReturnsEverything(GameTestHelper h) {
         build(h, true);

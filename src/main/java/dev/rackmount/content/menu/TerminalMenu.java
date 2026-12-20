@@ -55,7 +55,7 @@ import net.minecraft.world.level.Level;
  * from the recipe the inputs make, on the server. Its buttons: 10 = crafting/processing,
  * 11/12 = previous/next server type, 13 = next output choice, 14 = encode, 15 = clear.
  */
-public final class TerminalMenu extends AbstractContainerMenu {
+public final class TerminalMenu extends AbstractContainerMenu implements GhostMenu {
 
     public static final int BUTTON_INSERT_ALL = 0;
     public static final int BUTTON_INSERT_ONE = 1;
@@ -268,6 +268,119 @@ public final class TerminalMenu extends AbstractContainerMenu {
         });
         out.sort(java.util.Comparator.comparing(ResourceLocation::toString));
         return out;
+    }
+
+    /**
+     * Server types a recipe from a viewer may be encoded for (DESIGN.md §12): those whose
+     * {@code recipe_types} has the recipe's type, else those whose {@code machine_item} is one of
+     * the viewer's machines for it; in {@link #processingTypes} order.
+     */
+    public static List<ResourceLocation> typesFor(Map<ResourceLocation, ServerType> all, Optional<ResourceLocation> recipeType,
+                                                  java.util.Collection<ResourceLocation> machines) {
+        List<ResourceLocation> byRecipe = new ArrayList<>();
+        List<ResourceLocation> byMachine = new ArrayList<>();
+        for (ResourceLocation id : processingTypes(all)) {
+            ServerType type = all.get(id);
+            if (recipeType.isPresent() && type.recipeTypes().contains(recipeType.get())) {
+                byRecipe.add(id);
+            } else if (machines.contains(type.machineItem())) {
+                byMachine.add(id);
+            }
+        }
+        return byRecipe.isEmpty() ? byMachine : byRecipe;
+    }
+
+    /**
+     * Server side: a recipe viewer's transfer (DESIGN.md §12). Sets the mode, the server type (the
+     * selected one if it fits, else the first that does), the input ghosts and the output choice
+     * that makes {@code outputs.get(0)}. Tells the player if no server type fits.
+     */
+    public void transfer(Player player, dev.rackmount.packet.PatternTransferPayload p) {
+        if (!patterns || session == null) {
+            return;
+        }
+        List<ItemStack> inputs = p.inputs();
+        if (p.crafting()) {
+            data.set(1, 0);
+            for (int i = 0; i < GHOST_INPUTS; i++) {
+                ItemStack in = i < inputs.size() ? inputs.get(i) : ItemStack.EMPTY;
+                ghosts.setItem(i, in.isEmpty() ? ItemStack.EMPTY : in.copyWithCount(1));
+            }
+            data.set(3, 0);
+            updateOutputs();
+            return;
+        }
+        List<ResourceLocation> all = processingTypes(ServerTypes.all());
+        List<ResourceLocation> fits = typesFor(ServerTypes.all(), p.recipeType(), p.machines());
+        if (fits.isEmpty()) {
+            player.displayClientMessage(net.minecraft.network.chat.Component.translatable("message.rackmount.pattern.no_type"), true);
+            return;
+        }
+        ResourceLocation type = selectedType().filter(fits::contains).orElse(fits.get(0));
+        data.set(1, 1);
+        data.set(2, all.indexOf(type));
+        int slot = 0;
+        for (int i = 0; i < GHOST_INPUTS; i++) {
+            ghosts.setItem(i, ItemStack.EMPTY);
+        }
+        for (ItemStack in : inputs) {
+            if (!in.isEmpty() && slot < GHOST_INPUTS) {
+                ghosts.setItem(slot++, in.copyWithCount(Math.max(1, Math.min(in.getCount(), in.getMaxStackSize()))));
+            }
+        }
+        data.set(3, choiceFor(type, p.outputs()));
+        updateOutputs();
+    }
+
+    /** The output choice that makes the wanted main output, or 0. */
+    private int choiceFor(ResourceLocation typeId, List<ItemStack> outputs) {
+        if (outputs.isEmpty() || outputs.get(0).isEmpty() || !(level instanceof ServerLevel server)) {
+            return 0;
+        }
+        Optional<ServerType> type = ServerTypes.get(typeId);
+        Optional<MachineHandler> handler = type.flatMap(t -> MachineHandlers.get(t.handler()));
+        if (handler.isEmpty()) {
+            return 0;
+        }
+        List<ItemStack> inputs = new ArrayList<>();
+        for (int i = 0; i < GHOST_INPUTS; i++) {
+            inputs.add(ghosts.getItem(i).copy());
+        }
+        List<ItemStack> choices = handler.get().choices(type.get(), inputs, server);
+        for (int i = 0; i < choices.size(); i++) {
+            if (choices.get(i).is(outputs.get(0).getItem())) {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    @Override
+    public boolean isGhostSlot(int slot) {
+        return patterns && slot >= firstGhost && slot < firstGhost + GHOST_INPUTS;
+    }
+
+    /** Server side: a dragged ingredient sets an input ghost (processing keeps its count, crafting one). */
+    @Override
+    public void setGhost(int slot, ItemStack stack) {
+        if (!isGhostSlot(slot) || session == null) {
+            return;
+        }
+        int index = slots.get(slot).getContainerSlot();
+        ItemStack next = stack.isEmpty() ? ItemStack.EMPTY
+                : stack.copyWithCount(processing() ? Math.max(1, Math.min(stack.getCount(), stack.getMaxStackSize())) : 1);
+        ghosts.setItem(index, next);
+        updateOutputs();
+    }
+
+    /** Pattern Terminal: the input ghost (0-8) as the encoder has it (tests). */
+    public ItemStack ghost(int index) {
+        return ghosts.getItem(index);
+    }
+
+    /** Pattern Terminal, server side: what Encode would write, or null (tests). */
+    public EncodedPattern encodable() {
+        return encodable;
     }
 
     /** Client side: applies contents from the server. */

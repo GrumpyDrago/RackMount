@@ -92,6 +92,10 @@ public final class RackmountConfig {
     public static final ModConfigSpec.IntValue JOB_SYNC_TICKS;
     public static final ModConfigSpec.IntValue JOB_RETURN_RETRY_TICKS;
 
+    public static final ModConfigSpec.IntValue ADMIN_PERMISSION_LEVEL;
+    public static final ModConfigSpec.IntValue PROFILER_REFRESH_TICKS;
+    public static final ModConfigSpec.IntValue LIST_PAGE_SIZE;
+
     static {
         ModConfigSpec.Builder b = new ModConfigSpec.Builder();
 
@@ -357,6 +361,18 @@ public final class RackmountConfig {
         INTERFACE_EXPORT_MB = b
                 .comment("Most fluid one export slot moves per export (mB).")
                 .defineInRange("exportMb", 4_000, 1, 1_000_000);
+        b.pop();
+
+        b.comment("Admin commands and the profiler (DESIGN.md section 16.3)").push("admin");
+        ADMIN_PERMISSION_LEVEL = b
+                .comment("Permission level needed for /rackmount (2 = operators).")
+                .defineInRange("permissionLevel", 2, 0, 4);
+        PROFILER_REFRESH_TICKS = b
+                .comment("How often an open profiler screen is refreshed (ticks).")
+                .defineInRange("profilerRefreshTicks", 20, 5, 1_200);
+        LIST_PAGE_SIZE = b
+                .comment("Lines per page of /rackmount networks and /rackmount storage list.")
+                .defineInRange("listPageSize", 10, 1, 100);
         b.pop();
 
         SPEC = b.build();

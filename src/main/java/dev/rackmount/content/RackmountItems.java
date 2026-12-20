@@ -80,6 +80,12 @@ public final class RackmountItems {
     public static final List<DeferredItem<StorageServerItem>> STORAGE_SERVERS = new ArrayList<>();
     public static final Map<NodeColor, DeferredItem<BlockItem>> CABLES = new EnumMap<>(NodeColor.class);
 
+    /** The Chemical Storage Servers (hidden from creative tabs and recipe viewers without Mekanism). */
+    public static List<Item> chemicalServers() {
+        return STORAGE_SERVERS.stream().map(d -> (Item) d.get()).filter(i -> ((StorageServerItem) i).kind() == StorageKind.CHEMICAL)
+                .toList();
+    }
+
     static {
         for (StorageKind<?> kind : List.of(StorageKind.ITEM, StorageKind.FLUID, StorageKind.CHEMICAL)) {
             for (int tier = 1; tier <= 4; tier++) {

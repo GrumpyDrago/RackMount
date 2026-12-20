@@ -23,8 +23,12 @@ public final class NetworkHost<S> {
     long lastTick;
     long ticksRun;
     long ticksDropped;
+    /** Time of each of the last ticks (ns). */
+    private final TickWindow tickTimes = new TickWindow();
 
     volatile boolean stopped;
+    /** Published by the worker after each tick pass; read by anyone (immutable). */
+    volatile TickStats stats = TickStats.NONE;
 
     NetworkHost(long id, Worker worker, S state, long startTick) {
         this.id = id;
@@ -50,6 +54,14 @@ public final class NetworkHost<S> {
     /** Name of the pinned worker thread (diagnostics). */
     public String threadName() {
         return worker.thread().getName();
+    }
+
+    void recordTick(long nanos) {
+        tickTimes.record(nanos);
+    }
+
+    void publishStats() {
+        stats = new TickStats(ticksRun, ticksDropped, lastTick, tickTimes.mean(), tickTimes.peak());
     }
 
     S requireOwned() {

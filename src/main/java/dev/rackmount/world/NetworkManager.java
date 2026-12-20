@@ -20,6 +20,7 @@ import dev.rackmount.core.power.PowerSnapshot;
 import dev.rackmount.core.processing.MachineLink;
 import dev.rackmount.core.processing.Machines;
 import dev.rackmount.core.runtime.NetworkHost;
+import dev.rackmount.core.runtime.TickWindow;
 
 import com.mojang.logging.LogUtils;
 import dev.rackmount.content.blockentity.AccessPointRackBlockEntity;
@@ -101,6 +102,8 @@ public final class NetworkManager {
         final InterfaceWork interfaces = new InterfaceWork(this);
         /** Its patterns and crafting jobs (DESIGN.md §9). */
         final CraftingWork crafting = new CraftingWork(this);
+        /** Main-thread time spent on it per tick (the profiler). */
+        final TickWindow mainTimes = new TickWindow();
 
         Running(BlockPos controller, NetworkKey key, NetworkHost<RackNetwork> host,
                 PowerLink<BlockPos> link, MachineLink<BlockPos> machineLink) {
@@ -202,6 +205,7 @@ public final class NetworkManager {
         }
         long now = level.getGameTime();
         for (Running r : running.values()) {
+            long start = System.nanoTime();
             if (r.powerDirty) {
                 configure(service, r);
             }
@@ -212,6 +216,7 @@ public final class NetworkManager {
             r.interfaces.tick(level, service, now);
             r.crafting.tick(level, service, now);
             showPower(r);
+            r.mainTimes.record(System.nanoTime() - start);
         }
     }
 
@@ -847,6 +852,20 @@ public final class NetworkManager {
 
     Collection<Running> running() {
         return List.copyOf(running.values());
+    }
+
+    ServerLevel level() {
+        return level;
+    }
+
+    /** Every network of this level, running or not (admin commands). */
+    Collection<NetworkIndex.Network<BlockPos>> networks() {
+        return List.copyOf(index.networks());
+    }
+
+    /** The running network at {@code controller}, if any. */
+    Running runningAt(BlockPos controller, boolean exact) {
+        return exact ? running.get(controller) : runningAt(controller);
     }
     public boolean hasPendingRebuild() {
         return scheduler != null && scheduler.hasPending();

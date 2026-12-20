@@ -360,6 +360,29 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
         return index < entries.size() ? entries.get(index) : null;
     }
 
+    /** The network entry under the mouse, for recipe viewers: an ItemStack or a FluidStack, and its slot. */
+    public record Hovered(Object ingredient, int x, int y) {
+    }
+
+    /** What a recipe viewer should show for the mouse position (R / U lookups from the grid). */
+    public java.util.Optional<Hovered> hovered(double mouseX, double mouseY) {
+        Entry e = entryAt(mouseX, mouseY);
+        if (e == null) {
+            return java.util.Optional.empty();
+        }
+        int col = (int) Math.floor((mouseX - leftPos - GRID_X) / 18);
+        int row = (int) Math.floor((mouseY - topPos - GRID_Y) / 18);
+        int x = leftPos + GRID_X + col * 18;
+        int y = topPos + GRID_Y + row * 18;
+        if (e.item() != null) {
+            return java.util.Optional.of(new Hovered(e.item().toStack(1), x, y));
+        }
+        if (e.fluid() != null) {
+            return java.util.Optional.of(new Hovered(e.fluid().toStack(1_000), x, y));
+        }
+        return java.util.Optional.empty();
+    }
+
     private boolean inGrid(double mouseX, double mouseY) {
         double x = mouseX - leftPos - GRID_X;
         double y = mouseY - topPos - GRID_Y;

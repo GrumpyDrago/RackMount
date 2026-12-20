@@ -31,3 +31,23 @@ Server racks for storage, processing and autocrafting. Craft real machines into 
     versionRange="${mekanism_version_range}"
     ordering="AFTER"
     side="BOTH"
+
+# Recipe viewers and block tooltips (Phase 11): optional, built against the versions in gradle.properties.
+[[dependencies.${mod_id}]]
+    modId="jei"
+    type="optional"
+    versionRange="[19.76,20)"
+    ordering="NONE"
+    side="CLIENT"
+[[dependencies.${mod_id}]]
+    modId="emi"
+    type="optional"
+    versionRange="[1.1.24,1.2)"
+    ordering="NONE"
+    side="CLIENT"
+[[dependencies.${mod_id}]]
+    modId="jade"
+    type="optional"
+    versionRange="[15.11,16)"
+    ordering="NONE"
+    side="BOTH"

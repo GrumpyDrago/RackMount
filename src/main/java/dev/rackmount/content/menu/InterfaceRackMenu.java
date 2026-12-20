@@ -28,7 +28,7 @@ import net.minecraft.world.level.material.Fluid;
  * (a filled fluid container filters its fluid); an empty hand clears it. Amount and mode come in an
  * {@link InterfaceStockPayload}.
  */
-public final class InterfaceRackMenu extends AbstractContainerMenu {
+public final class InterfaceRackMenu extends AbstractContainerMenu implements GhostMenu {
 
     public static final int BUFFER = InterfaceRackBlockEntity.BUFFER_SLOTS;
     public static final int STOCK = InterfaceRackBlockEntity.STOCK_SLOTS;
@@ -173,19 +173,32 @@ public final class InterfaceRackMenu extends AbstractContainerMenu {
     @Override
     public void clicked(int slotId, int button, ClickType clickType, Player player) {
         if (slotId >= FIRST_STOCK && slotId < FIRST_STOCK + STOCK) {
-            if (rack != null && (clickType == ClickType.PICKUP || clickType == ClickType.QUICK_MOVE)) {
-                ItemStack carried = getCarried();
-                int stock = slotId - FIRST_STOCK;
-                if (carried.isEmpty()) {
-                    rack.setStock(stock, Stock.EMPTY);
-                } else {
-                    boolean fluid = Stock.holdsContents(carried);
-                    rack.setStock(stock, new Stock(carried, fluid ? BUCKET : carried.getCount(), false, fluid));
-                }
+            if (clickType == ClickType.PICKUP || clickType == ClickType.QUICK_MOVE) {
+                setGhost(slotId, getCarried());
             }
             return; // filters are ghosts: nothing is moved
         }
         super.clicked(slotId, button, clickType, player);
+    }
+
+    @Override
+    public boolean isGhostSlot(int slot) {
+        return slot >= FIRST_STOCK && slot < FIRST_STOCK + STOCK;
+    }
+
+    /** Server side: sets an export filter, as clicking it with {@code stack} does (empty clears it). */
+    @Override
+    public void setGhost(int slot, ItemStack stack) {
+        if (rack == null || !isGhostSlot(slot)) {
+            return;
+        }
+        int stock = slot - FIRST_STOCK;
+        if (stack.isEmpty()) {
+            rack.setStock(stock, Stock.EMPTY);
+        } else {
+            boolean fluid = Stock.holdsContents(stack);
+            rack.setStock(stock, new Stock(stack, fluid ? BUCKET : stack.getCount(), false, fluid));
+        }
     }
 
     /** Server side: new amount and mode for a slot that has a filter. */

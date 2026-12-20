@@ -21,11 +21,11 @@ jobs:
       - name: Build and test
         run: ./gradlew build
 
-      - name: Run GameTests (with Mekanism)
+      - name: Run GameTests (with Mekanism, JEI and Jade)
         run: ./gradlew runGameTestServer
 
-      - name: Run GameTests (without Mekanism)
-        run: ./gradlew runGameTestServer -PwithoutMekanism
+      - name: Run GameTests (without optional mods)
+        run: ./gradlew runGameTestServer -PwithoutCompat
 
       - name: Upload test reports
         if: failure()

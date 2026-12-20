@@ -56,4 +56,18 @@ public final class StorageKind<K> {
     public String toString() {
         return name;
     }
+
+    /** A key of any kind, for people (admin commands). Chemicals show their name through the bridge. */
+    public static net.minecraft.network.chat.Component describe(Object key) {
+        if (key instanceof ItemKey item) {
+            return item.toStack(1).getHoverName();
+        }
+        if (key instanceof FluidKey fluid) {
+            return fluid.name();
+        }
+        if (key instanceof ChemicalKey chemical) {
+            return ChemicalBridge.get().name(chemical);
+        }
+        return net.minecraft.network.chat.Component.literal(String.valueOf(key));
+    }
 }
