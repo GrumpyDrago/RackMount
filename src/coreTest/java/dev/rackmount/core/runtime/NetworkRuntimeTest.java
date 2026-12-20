@@ -1,0 +1,286 @@
+package dev.rackmount.core.runtime;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+
+class NetworkRuntimeTest {
+
+    /** Test state: records what ran, and on which thread. Touched only by its worker. */
+    static final class State {
+        final List<Integer> commands = new ArrayList<>();
+        final List<Long> ticks = new ArrayList<>();
+        final Set<String> threads = new HashSet<>();
+    }
+
+    final List<Throwable> errors = new CopyOnWriteArrayList<>();
+    NetworkRuntime<State> runtime;
+
+    NetworkRuntime<State> runtime(int threads, int maxCatchUp) {
+        runtime = new NetworkRuntime<>(threads, maxCatchUp, "test-net",
+                (s, tick) -> {
+                    s.ticks.add(tick);
+                    s.threads.add(Thread.currentThread().getName());
+                },
+                errors::add);
+        return runtime;
+    }
+
+    @AfterEach
+    void tearDown() {
+        if (runtime != null && !runtime.isShutDown()) {
+            assertTrue(runtime.shutdown(5_000), "workers did not stop");
+        }
+    }
+
+    static <T> T await(CompletableFuture<T> f) throws Exception {
+        return f.get(5, TimeUnit.SECONDS);
+    }
+
+    /** Blocks the worker of {@code host} until the returned latch is released. */
+    CountDownLatch freeze(NetworkHost<State> host) throws InterruptedException {
+        CountDownLatch release = new CountDownLatch(1);
+        CountDownLatch frozen = new CountDownLatch(1);
+        runtime.post(host, s -> {
+            frozen.countDown();
+            try {
+                release.await();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        });
+        assertTrue(frozen.await(5, TimeUnit.SECONDS));
+        return release;
+    }
+
+    @Test
+    void commandsRunInOrderOnThePinnedThread() throws Exception {
+        runtime(2, 20);
+        NetworkHost<State> host = runtime.start(1, new State(), 0);
+        for (int i = 0; i < 1000; i++) {
+            int n = i;
+            runtime.post(host, s -> {
+                s.commands.add(n);
+                s.threads.add(Thread.currentThread().getName());
+            });
+        }
+        State s = await(runtime.query(host, st -> st));
+        List<Integer> expected = new ArrayList<>();
+        for (int i = 0; i < 1000; i++) {
+            expected.add(i);
+        }
+        assertEquals(expected, s.commands);
+        assertEquals(Set.of(host.threadName()), s.threads);
+    }
+
+    @Test
+    void networksAreSpreadOverWorkersAndStayPinned() throws Exception {
+        runtime(2, 20);
+        NetworkHost<State> a = runtime.start(1, new State(), 0);
+        NetworkHost<State> b = runtime.start(2, new State(), 0);
+        assertNotEquals(a.threadName(), b.threadName());
+        for (long t = 1; t <= 50; t++) {
+            runtime.tick(a, t);
+            runtime.tick(b, t);
+        }
+        assertEquals(Set.of(a.threadName()), await(runtime.query(a, s -> Set.copyOf(s.threads))));
+        assertEquals(Set.of(b.threadName()), await(runtime.query(b, s -> Set.copyOf(s.threads))));
+    }
+
+    @Test
+    void stateCanOnlyBeReachedOnTheOwnerThread() throws Exception {
+        runtime(1, 20);
+        NetworkHost<State> host = runtime.start(1, new State(), 0);
+        assertFalse(host.isOwnerThread());
+        assertThrows(IllegalStateException.class, () -> runtime.stateOnOwnerThread(host));
+        boolean ownedThere = await(runtime.query(host, s -> host.isOwnerThread() && runtime.stateOnOwnerThread(host) == s));
+        assertTrue(ownedThere);
+    }
+
+    @Test
+    void ticksAreCoalescedAndCatchUpIsCapped() throws Exception {
+        runtime(1, 20);
+        NetworkHost<State> host = runtime.start(1, new State(), 0);
+        CountDownLatch release = freeze(host);
+        for (long t = 1; t <= 100; t++) {
+            runtime.tick(host, t);
+        }
+        assertTrue(runtime.queuedTasks() <= 2, "ticks were not coalesced: " + runtime.queuedTasks() + " tasks");
+        release.countDown();
+        List<Long> ticks = await(runtime.query(host, s -> List.copyOf(s.ticks)));
+        assertEquals(20, ticks.size());
+        assertEquals(81L, ticks.get(0));
+        assertEquals(100L, ticks.get(19));
+        long[] stats = await(runtime.tickStats(host));
+        assertEquals(20, stats[0]);
+        assertEquals(80, stats[1]);
+        assertEquals(100, stats[2]);
+    }
+
+    @Test
+    void aNetworkStartedLateDoesNotReplayOlderTicks() throws Exception {
+        runtime(1, 20);
+        NetworkHost<State> host = runtime.start(1, new State(), 5_000);
+        runtime.tick(host, 5_001);
+        runtime.tick(host, 4_000); // stale: ignored
+        assertEquals(List.of(5_001L), await(runtime.query(host, s -> List.copyOf(s.ticks))));
+    }
+
+    @Test
+    void stopRunsAfterQueuedCommandsAndLaterWorkIsIgnored() throws Exception {
+        runtime(1, 20);
+        NetworkHost<State> host = runtime.start(1, new State(), 0);
+        List<Integer> seenAtStop = new CopyOnWriteArrayList<>();
+        runtime.post(host, s -> s.commands.add(1));
+        runtime.post(host, s -> s.commands.add(2));
+        await(runtime.stop(host, s -> seenAtStop.addAll(s.commands)));
+        assertEquals(List.of(1, 2), seenAtStop);
+        assertTrue(host.isStopped());
+
+        AtomicLong ran = new AtomicLong();
+        runtime.post(host, s -> ran.incrementAndGet());
+        runtime.tick(host, 10);
+        ExecutionException e = assertThrows(ExecutionException.class, () -> await(runtime.query(host, s -> 1)));
+        assertInstanceOf(NetworkRuntime.StoppedException.class, e.getCause());
+        assertEquals(0, ran.get());
+        await(runtime.stop(host, s -> seenAtStop.add(99))); // stopping twice is harmless
+        assertEquals(List.of(1, 2), seenAtStop);
+    }
+
+    @Test
+    void aFailingCommandDoesNotKillTheThread() throws Exception {
+        runtime(1, 20);
+        NetworkHost<State> host = runtime.start(1, new State(), 0);
+        runtime.post(host, s -> {
+            throw new IllegalStateException("boom");
+        });
+        runtime.post(host, s -> s.commands.add(7));
+        assertEquals(List.of(7), await(runtime.query(host, s -> List.copyOf(s.commands))));
+        assertEquals(1, errors.size());
+    }
+
+    @Test
+    void failingQueryCompletesExceptionally() {
+        runtime(1, 20);
+        NetworkHost<State> host = runtime.start(1, new State(), 0);
+        ExecutionException e = assertThrows(ExecutionException.class,
+                () -> await(runtime.query(host, s -> { throw new IllegalArgumentException("bad"); })));
+        assertInstanceOf(IllegalArgumentException.class, e.getCause());
+    }
+
+    @Test
+    void shutdownFinishesQueuedWorkFirst() throws Exception {
+        runtime(2, 20);
+        List<Integer> done = new CopyOnWriteArrayList<>();
+        for (int n = 0; n < 10; n++) {
+            NetworkHost<State> host = runtime.start(n, new State(), 0);
+            int id = n;
+            runtime.stop(host, s -> done.add(id));
+        }
+        assertTrue(runtime.shutdown(5_000));
+        assertEquals(10, done.size());
+        assertThrows(IllegalStateException.class, () -> runtime.start(99, new State(), 0));
+    }
+
+    @Test
+    void invalidSettingsAreRejected() {
+        assertThrows(IllegalArgumentException.class, () -> new NetworkRuntime<State>(0, 20, "x", (s, t) -> { }, e -> { }));
+        assertThrows(IllegalArgumentException.class, () -> new NetworkRuntime<State>(1, 0, "x", (s, t) -> { }, e -> { }));
+    }
+
+    // ---- Phase 3 acceptance: 100 networks, the main thread never waits -------------------------------
+
+    /**
+     * Every worker is frozen while the "main thread" runs 1,000 server ticks against 100 networks.
+     * If any main-thread call waited on a network thread this would deadlock and time out.
+     */
+    @Test
+    void mainThreadNeverWaitsEvenWhenEveryNetworkThreadIsStuck() throws Exception {
+        runtime(2, 20);
+        List<NetworkHost<State>> hosts = new ArrayList<>();
+        for (int i = 0; i < 100; i++) {
+            hosts.add(runtime.start(i, new State(), 0));
+        }
+        // Freeze both workers (hosts 0 and 1 sit on different workers).
+        CountDownLatch release0 = freeze(hosts.get(0));
+        CountDownLatch release1 = freeze(hosts.get(1));
+
+        EffectQueue<Runnable> effects = new EffectQueue<>();
+        long[] tickNanos = new long[1000];
+        org.junit.jupiter.api.Assertions.assertTimeoutPreemptively(Duration.ofSeconds(10), () -> {
+            for (int tick = 1; tick <= 1000; tick++) {
+                long start = System.nanoTime();
+                for (NetworkHost<State> h : hosts) {
+                    runtime.tick(h, tick);
+                    int n = tick;
+                    runtime.post(h, s -> s.commands.add(n));
+                }
+                effects.drain(TimeUnit.MILLISECONDS.toNanos(2), Runnable::run, System::nanoTime);
+                tickNanos[tick - 1] = System.nanoTime() - start;
+            }
+        });
+        release0.countDown();
+        release1.countDown();
+
+        // Every command arrived exactly once and in order; ticks were capped.
+        for (NetworkHost<State> h : hosts) {
+            List<Integer> cmds = await(runtime.query(h, s -> List.copyOf(s.commands)));
+            assertEquals(1000, cmds.size());
+            for (int i = 0; i < 1000; i++) {
+                assertEquals(i + 1, cmds.get(i));
+            }
+            long[] stats = await(runtime.tickStats(h));
+            assertEquals(1000, stats[2], "network did not reach the last tick");
+        }
+        long[] sorted = tickNanos.clone();
+        java.util.Arrays.sort(sorted);
+        long median = sorted[sorted.length / 2];
+        // Posting to 100 networks is queue work only; a median far below a 50 ms server tick.
+        assertTrue(median < TimeUnit.MILLISECONDS.toNanos(5), "median main tick " + median / 1000 + " µs");
+    }
+
+    /** Networks doing slow work do not slow the main thread down. */
+    @Test
+    void slowNetworksDoNotSlowTheMainThread() throws Exception {
+        runtime = new NetworkRuntime<>(2, 20, "slow-net", (s, tick) -> {
+            long until = System.nanoTime() + TimeUnit.MICROSECONDS.toNanos(500);
+            while (System.nanoTime() < until) {
+                Thread.onSpinWait(); // 0.5 ms of busy work per network tick
+            }
+        }, errors::add);
+        List<NetworkHost<State>> hosts = new ArrayList<>();
+        for (int i = 0; i < 100; i++) {
+            hosts.add(runtime.start(i, new State(), 0));
+        }
+        List<Long> mainNanos = new ArrayList<>();
+        for (int tick = 1; tick <= 200; tick++) {
+            long start = System.nanoTime();
+            for (NetworkHost<State> h : hosts) {
+                runtime.tick(h, tick);
+            }
+            mainNanos.add(System.nanoTime() - start);
+        }
+        Collections.sort(mainNanos);
+        long p95 = mainNanos.get(189);
+        assertTrue(p95 < TimeUnit.MILLISECONDS.toNanos(5), "p95 main tick " + p95 / 1000 + " µs");
+        assertTrue(errors.isEmpty());
+    }
+}

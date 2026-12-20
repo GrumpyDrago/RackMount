@@ -9,6 +9,7 @@ import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.event.level.ChunkEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 /**
@@ -30,6 +31,7 @@ public final class NetworkEvents {
         gameBus.addListener(NetworkEvents::onChunkLoad);
         gameBus.addListener(NetworkEvents::onChunkUnload);
         gameBus.addListener(NetworkEvents::onLevelUnload);
+        gameBus.addListener(NetworkEvents::onServerStopping);
         gameBus.addListener(NetworkEvents::onServerStopped);
     }
 
@@ -46,6 +48,8 @@ public final class NetworkEvents {
     }
 
     private static void onServerTick(ServerTickEvent.Post event) {
+        long start = System.nanoTime();
+        RuntimeService service = RuntimeService.get(event.getServer());
         ChunkChange change;
         while ((change = CHUNK_CHANGES.poll()) != null) {
             ServerLevel level = change.level();
@@ -64,8 +68,9 @@ public final class NetworkEvents {
             }
         }
         for (NetworkManager manager : NetworkManager.all()) {
-            manager.tick();
+            manager.tick(service);
         }
+        service.endOfTick(start);
     }
 
     private static void onLevelUnload(LevelEvent.Unload event) {
@@ -74,8 +79,15 @@ public final class NetworkEvents {
         }
     }
 
+    /** Before the final save: apply what networks already asked of the world. */
+    private static void onServerStopping(ServerStoppingEvent event) {
+        RuntimeService.beforeServerStop(event.getServer());
+    }
+
+    /** After the final save and level unloads: stop the network threads. */
     private static void onServerStopped(ServerStoppedEvent event) {
         CHUNK_CHANGES.clear();
+        RuntimeService.shutdown(event.getServer());
         NetworkManager.forgetAll();
     }
 }

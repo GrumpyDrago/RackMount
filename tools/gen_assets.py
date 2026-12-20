@@ -215,6 +215,8 @@ def main() -> int:
     structure = DATA / NS / "structure" / "empty.nbt"
     structure.parent.mkdir(parents=True, exist_ok=True)
     structure.write_bytes(empty_structure(9, 5, 9, 3955))
+    # 21x4x21 for tests that need room (e.g. 100 separate controllers).
+    (DATA / NS / "structure" / "empty_large.nbt").write_bytes(empty_structure(21, 4, 21, 3955))
 
     print("assets generated under", RES)
     return 0

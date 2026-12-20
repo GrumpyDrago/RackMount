@@ -104,7 +104,7 @@ A digital storage, processing and autocrafting mod built around **server racks**
   - Rebuild requests are **debounced** (default 2 ticks) and coalesced; placing 20 cables triggers one rebuild. Continuous changes cannot postpone a rebuild beyond `rebuildMaxDelayTicks` (default 20) after the first change.
   - A rebuild drops every network touching a changed block or its neighbours and flood-fills again, once per connected component. If a component exceeds `maxNetworkBlocks`, all of it is **Too large** (the unreached rest never forms a small working network).
   - Chunk load/unload events are queued and handled on the next server tick (they may fire off the main thread).
-  - Until Phase 3 adds network threads, topology state is owned by the main thread (`world/NetworkManager`).
+  - The topology index (which block belongs to which network) is main-thread state in `world/NetworkManager`. Each **online** network also gets a network-thread host, keyed by its Controller position: a rebuild that keeps the Controller online hands the new topology to the same host (its storage survives), and a network that stops being online has its host stopped and its storage returned (§8.2). Inert, Conflict and Too-large networks run nothing.
   - Graph traversal (flood fill) runs on the **main thread** (it reads the world) but must be bounded (config `maxNetworkBlocks`, default 32,768; cables count toward it). The resulting immutable topology is handed to the network thread.
 - A rack in an **unloaded chunk** is treated as absent. If the Controller's chunk unloads, the whole network pauses (state preserved, not lost).
 
@@ -210,7 +210,9 @@ Configured in the Controller (or any Terminal with Configure permission): name, 
 ### 8.2 Persistence (important)
 - Storage Server items hold **only a UUID** in a data component. Contents live in a `SavedData` (on the overworld) keyed by UUID.
   - Reason: large contents on the item bloat chunk/player data and can exceed packet limits, which can lock players out of a world.
-- **Duplicate UUIDs** (e.g. creative copy): a UUID can be mounted in only one rack at a time. A second mount shows "ID conflict" and is read-only/inert.
+- **Ownership:** `world/StorageRegistry` (the SavedData) owns contents while a server is not mounted. Mounting **checks out** the contents to one network, whose thread then owns them; unmounting or stopping the network **checks them in** again (applied on the main thread at end of tick). While checked out, the registry copy is refreshed from network snapshots at save time (§14.2).
+- **Duplicate UUIDs** (e.g. creative copy): a UUID can be mounted in only one rack at a time. The registry refuses a check-out while another network holds the UUID; that mount shows "ID conflict" and is read-only/inert.
+- **Missing mods:** an entry whose item no longer decodes (mod removed) is kept as raw NBT and written back unchanged, so adding the mod back restores it.
 - Orphaned data (item destroyed) is kept; admin command `/rackmount storage purge <uuid>` removes it.
 - **Type limit** per server (default 63) and **capacity** per tier (§11).
 
@@ -303,6 +305,10 @@ Storage Racks have priority; inserts go to highest-priority server that accepts 
 | Max network blocks | 32,768 (includes cables) |
 | Rebuild debounce / max delay | 2 / 20 ticks |
 | Max catch-up ticks | 20 |
+| Network threads | 2 |
+| Effect drain budget per tick | 2 ms |
+| Save snapshot timeout | 500 ms (total, all networks) |
+| Shutdown timeout | 5,000 ms |
 
 Pack makers also get: server-type allow/deny list, global energy multiplier, global speed multiplier.
 
@@ -343,7 +349,8 @@ rackmount/
     network/       # topology model, ports, power accounting, priorities
     processing/    # VirtualRecipe, progress math, groups
     crafting/      # planner, job state machine
-  runtime/         # network threads, command/effect queues, snapshots
+    runtime/       # network threads, command/effect queues (pure: no Minecraft types)
+  storage/         # ItemKey and other Minecraft-backed keys
   world/           # world bridge: capabilities, block entities, chunk events
   content/         # blocks, items, block entities, menus, registration
   data/            # server_type JSON loading, codecs, SavedData
@@ -359,9 +366,11 @@ rackmount/
 - **Main → network:** `NetworkCommand` via MPSC queue (topology updated, rack added/removed, interface inserted items, player request, tick N).
 - **Network → main:** `WorldEffect` via queue (push items to an external inventory, send terminal sync, update block state visuals). Main thread drains effects each server tick within a **time budget** (default 2 ms); leftovers carry over.
 - The main thread **never waits** on a network thread during normal ticks.
-- **Save:** on level save, main requests a snapshot; the network thread produces an immutable snapshot; main waits up to a bounded timeout (default 500 ms) and writes it. On timeout, log a warning and write the previous snapshot.
+- **Save:** when the storage SavedData is written, main requests a snapshot from every network; each network thread produces an immutable snapshot; main waits up to a bounded total timeout (default 500 ms) and writes them. A network that misses the timeout keeps its previous snapshot (warning logged).
+  - Snapshots are collected inside `StorageRegistry.save()`, not in `LevelEvent.Save`: in 1.21.1 `ServerLevel.save` writes the data storage (`saveLevelData`) **before** posting `LevelEvent.Save`, so a snapshot taken there would always be one save late (verified in the NeoForge 21.1.268 sources).
+  - This bounded wait is the only time the main thread waits on network threads, and only during a save.
 - **Save consistency:** storage contents, reservations, job state, group buffers and Interface buffers of a network are written from the **same** snapshot, never mixed from different points in time. Otherwise a crash between two writes could duplicate or lose items (e.g. job outputs already in storage while the job is saved as still running).
-- **Server stop:** drain queues, final snapshot, shut down pool.
+- **Server stop:** on `ServerStoppingEvent` (before the final save) all pending effects and check-ins are applied; the final save then takes its snapshots as above; on `ServerStoppedEvent` networks are stopped (returning their storage) and the pool shuts down within `shutdownTimeout`. Phase 7 must make pending export effects safe to drain here (or roll them back into storage) before relying on this.
 - **Planner** threads read immutable snapshots only.
 
 ### 14.3 Interface Rack I/O (the only world-facing logistics)
@@ -382,7 +391,7 @@ Each phase ends with its acceptance criteria passing. Don't start the next phase
 | 0 | Project setup (ModDevGradle, Parchment, CI, `core` module with JUnit) | Builds, runs dev client/server, empty tests pass. |
 | 1 | `core/storage`: keys, index, transactions | Unit tests: insert/extract/reserve/rollback, type limits, no negative counts, property-based dupe tests. |
 | 2 | Topology + Controller + Cable + ports + conflict state | GameTest: network forms, conflict on 2 controllers, colored cables isolate, debounce coalesces rebuilds. |
-| 3 | Runtime: network threads, queues, snapshots, save/load | Stress test: 100 networks, no main-thread waits in tick (spark), save/load round-trip exact. |
+| 3 | Runtime: network threads, queues, snapshots, save/load | Stress test: 100 networks, no main-thread waits in tick (measured by built-in instrumentation while every network thread is frozen; spark optional), save/load round-trip exact. |
 | 4 | Power pool, UPS Rack, priorities, shortage behavior | GameTest: shortage disables by priority, critical stays up, no item loss on power loss. |
 | 5 | Storage Rack + Item/Fluid servers + Terminal | Insert/extract via terminal, UUID persistence, ID-conflict handling, terminal deltas. |
 | 6 | Machine Rack + server_type JSON + vanilla handlers + groups + sleep | Furnace server smelts at expected rate; Parallel and Chain verified; reload datapack safely. |
@@ -467,6 +476,10 @@ Read docs/DESIGN.md before making changes. It is the source of truth.
 | 2026-12-19 | Rule 8 scope: block hardness, sounds and shapes are registration-time constants in code (they cannot come from config, which loads later); all gameplay balance numbers stay in config/datapacks. |
 | 2026-12-19 | Static assets/data (models, blockstates, textures, loot tables, tags, lang, GameTest structure) are generated by `tools/gen_assets.py` and committed. Textures are placeholders. No crafting recipes yet (creative tab only) until progression (§13) is balanced. |
 | 2026-12-19 | GameTests run in CI via `gradlew runGameTestServer`. |
+| 2026-12-19 | Phase 3: the runtime (workers, hosts, coalesced ticks, effect queue) lives in `core/runtime` and is unit-tested; workers are picked lock-free (least loaded). One host per online Controller survives rebuilds. |
+| 2026-12-19 | Save snapshots are collected in `StorageRegistry.save()` because `LevelEvent.Save` fires after data storage is already written (1.21.1). |
+| 2026-12-19 | Storage ownership is check-out/check-in between the registry and one network; this enforces the ID conflict rule (§8.2). Undecodable entries are kept as raw NBT. |
+| 2026-12-19 | Phase 3 "no main-thread waits" is proven by automated instrumentation (Rackmount's main-thread time per tick) in a GameTest that freezes all 100 network threads, plus a core test with frozen workers, instead of a manual spark run. |
 
 ---
 

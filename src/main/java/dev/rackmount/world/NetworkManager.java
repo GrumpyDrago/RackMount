@@ -5,10 +5,13 @@ import dev.rackmount.content.block.ControllerBlock;
 import dev.rackmount.content.block.ControllerStatus;
 import dev.rackmount.content.block.NetworkBlock;
 import dev.rackmount.core.network.NetworkIndex;
+import dev.rackmount.core.network.NetworkState;
 import dev.rackmount.core.network.NodeKind;
 import dev.rackmount.core.network.PortBudget;
 import dev.rackmount.core.network.RebuildScheduler;
 import dev.rackmount.core.network.Topology;
+import dev.rackmount.core.runtime.NetworkHost;
+import dev.rackmount.storage.ItemKey;
 import java.util.ArrayDeque;
 import java.util.Collection;
 import java.util.Deque;
@@ -49,6 +52,8 @@ public final class NetworkManager {
     private final NetworkIndex<BlockPos> index = new NetworkIndex<>();
     private final Map<Long, Set<BlockPos>> nodesByChunk = new HashMap<>();
     private final Deque<RebuildRecord> log = new ArrayDeque<>();
+    /** Running networks, by controller position. Survives rebuilds while the controller stays online. */
+    private final Map<BlockPos, NetworkHost<NetworkState<ItemKey, BlockPos>>> hosts = new HashMap<>();
     private RebuildScheduler<BlockPos> scheduler;
     private long floodFills;
 
@@ -66,9 +71,15 @@ public final class NetworkManager {
         return List.copyOf(MANAGERS.values());
     }
 
+    /** Level unloading: stop its networks (they hand their storage back) and forget them. */
     static void forget(ServerLevel level) {
         NetworkManager m = MANAGERS.remove(level);
         if (m != null) {
+            RuntimeService service = RuntimeService.current(level.getServer());
+            if (service != null) {
+                m.hosts.values().forEach(service::stopNetwork);
+            }
+            m.hosts.clear();
             m.index.clear();
         }
     }
@@ -118,11 +129,18 @@ public final class NetworkManager {
 
     // ---- per tick ------------------------------------------------------------------------------
 
-    void tick() {
+    void tick(RuntimeService service) {
         requireMainThread(level);
-        if (scheduler == null || !scheduler.hasPending()) {
-            return;
+        if (scheduler != null && scheduler.hasPending()) {
+            rebuild(service);
         }
+        long now = level.getGameTime();
+        for (NetworkHost<NetworkState<ItemKey, BlockPos>> host : hosts.values()) {
+            service.tick(host, now);
+        }
+    }
+
+    private void rebuild(RuntimeService service) {
         Set<BlockPos> due = scheduler.poll(level.getGameTime());
         if (due.isEmpty()) {
             return;
@@ -149,6 +167,42 @@ public final class NetworkManager {
             }
             showStatus(t);
         }
+        syncHosts(service, result);
+    }
+
+    /**
+     * Starts a network thread host for each controller that is now online, keeps the host of a
+     * controller that stays online (its storage and state survive the rebuild), and stops hosts
+     * whose controller is no longer online (inert networks run nothing, DESIGN.md §4).
+     */
+    private void syncHosts(RuntimeService service, NetworkIndex.Result<BlockPos> result) {
+        Set<BlockPos> online = new HashSet<>();
+        for (NetworkIndex.Network<BlockPos> n : index.networks()) {
+            if (n.topology().status() == Topology.Status.ONLINE) {
+                online.add(n.topology().controllers().get(0));
+            }
+        }
+        var it = hosts.entrySet().iterator();
+        while (it.hasNext()) {
+            var e = it.next();
+            if (!online.contains(e.getKey())) {
+                service.stopNetwork(e.getValue());
+                it.remove();
+            }
+        }
+        for (NetworkIndex.Network<BlockPos> n : result.added()) {
+            Topology<BlockPos> t = n.topology();
+            if (t.status() != Topology.Status.ONLINE) {
+                continue;
+            }
+            BlockPos controller = t.controllers().get(0);
+            NetworkHost<NetworkState<ItemKey, BlockPos>> host = hosts.get(controller);
+            if (host == null) {
+                hosts.put(controller, service.startNetwork(t, level.getGameTime()));
+            } else {
+                service.updateTopology(host, t);
+            }
+        }
     }
 
     /** Updates the controllers' block state. Visual only; uses no neighbour updates. */
@@ -172,6 +226,16 @@ public final class NetworkManager {
     public PortBudget.Allocation<BlockPos> ports(NetworkIndex.Network<BlockPos> network) {
         // No port consumers exist before Phase 5; racks will be listed here.
         return PortBudget.allocate(RackmountConfig.ports(), network.topology().count(NodeKind.SWITCH_RACK), List.of());
+    }
+
+    /** The running network whose controller is at {@code controller}, if it is online. */
+    public Optional<NetworkHost<NetworkState<ItemKey, BlockPos>>> host(BlockPos controller) {
+        requireMainThread(level);
+        return Optional.ofNullable(hosts.get(controller));
+    }
+
+    Collection<NetworkHost<NetworkState<ItemKey, BlockPos>>> hosts() {
+        return List.copyOf(hosts.values());
     }
 
     public boolean hasPendingRebuild() {
