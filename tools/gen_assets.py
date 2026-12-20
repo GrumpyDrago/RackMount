@@ -26,6 +26,10 @@ RACK_STATUSES = ["offline", "online", "no_power", "no_port"]
 RACK_LIGHTS = {"offline": (90, 92, 98), "online": (70, 210, 110), "no_power": (60, 110, 230),
                "no_port": (235, 155, 40)}
 BATTERY_COLORS = {1: (200, 60, 60), 2: (230, 180, 50), 3: (80, 200, 230)}
+TIER_COLORS = {1: (150, 150, 155), 2: (230, 180, 50), 3: (80, 200, 230), 4: (180, 90, 220)}
+STORAGE_KINDS = {"item": (70, 130, 220), "fluid": (60, 190, 200)}
+STORAGE_SERVERS = [f"{kind}_storage_server_t{tier}" for kind in STORAGE_KINDS for tier in TIER_COLORS]
+STATUS_RACKS = ["load_bank_rack", "storage_rack", "terminal"]
 DIRECTIONS = {  # blockstate property -> rotation of the north-facing arm model
     "north": {}, "east": {"y": 90}, "south": {"y": 180}, "west": {"y": 270},
     "up": {"x": 270}, "down": {"x": 90},
@@ -118,6 +122,49 @@ def ups_front():
     return px
 
 
+def storage_rack_front(light):
+    px = casing()
+    for row in range(2):
+        for col in range(4):
+            x0, y0 = 2 + col * 3, 3 + row * 5
+            for y in range(y0, y0 + 4):
+                for x in range(x0, x0 + 2):
+                    px[y][x] = (18, 20, 24)
+            px[y0 + 3][x0] = (70, 130, 220)
+    for x in range(11, 14):
+        px[13][x] = light
+    return px
+
+
+def terminal_front(light):
+    px = casing()
+    for y in range(2, 11):
+        for x in range(2, 14):
+            px[y][x] = (14, 30, 40)
+    for y in (4, 6, 8):
+        for x in range(4, 12, 2):
+            px[y][x] = (70, 200, 160)
+    for x in range(3, 13):
+        px[12][x] = (36, 38, 44)
+    for x in range(11, 14):
+        px[14][x] = light
+    return px
+
+
+def storage_server_item(kind_color, tier_color):
+    px = item_canvas()
+    for y in range(2, 14):
+        for x in range(3, 13):
+            px[y][x] = (40, 42, 48, 255)
+    for y in range(4, 8):
+        for x in range(5, 11):
+            px[y][x] = kind_color + (255,)
+    for x in range(5, 11):
+        px[10][x] = tier_color + (255,)
+        px[11][x] = tier_color + (255,)
+    return px
+
+
 def item_canvas():
     return [[(0, 0, 0, 0)] * 16 for _ in range(16)]
 
@@ -188,11 +235,16 @@ def main() -> int:
     write_png(tex / "cable.png", cable_texture())
     for status, light in RACK_LIGHTS.items():
         write_png(tex / f"load_bank_rack_{status}.png", load_bank_front(light))
+        write_png(tex / f"storage_rack_{status}.png", storage_rack_front(light))
+        write_png(tex / f"terminal_{status}.png", terminal_front(light))
     write_png(tex / "ups_rack_front.png", ups_front())
     item_tex = ASSETS / "textures" / "item"
     for tier, color in BATTERY_COLORS.items():
         write_png(item_tex / f"battery_module_t{tier}.png", battery_item(color))
     write_png(item_tex / "network_tool.png", tool_item())
+    for kind, kind_color in STORAGE_KINDS.items():
+        for tier, tier_color in TIER_COLORS.items():
+            write_png(item_tex / f"{kind}_storage_server_t{tier}.png", storage_server_item(kind_color, tier_color))
 
     models = ASSETS / "models"
     # Controller: one cube per status.
@@ -213,14 +265,15 @@ def main() -> int:
         for f, r in (("north", 0), ("east", 90), ("south", 180), ("west", 270))}})
     write_json(models / "item" / "switch_rack.json", {"parent": f"{NS}:block/switch_rack"})
 
-    # Load Bank Rack: one model per status (front shows the status light).
-    for status in RACK_STATUSES:
-        write_json(models / "block" / f"load_bank_rack_{status}.json", {
-            "parent": "minecraft:block/cube_column",
-            "textures": {"side": f"{NS}:block/load_bank_rack_{status}", "end": f"{NS}:block/switch_rack_top"}})
-    write_json(ASSETS / "blockstates" / "load_bank_rack.json",
-               {"variants": {f"status={s}": {"model": f"{NS}:block/load_bank_rack_{s}"} for s in RACK_STATUSES}})
-    write_json(models / "item" / "load_bank_rack.json", {"parent": f"{NS}:block/load_bank_rack_online"})
+    # Racks with a status: one model per status (the sides show the status light).
+    for rack in STATUS_RACKS:
+        for status in RACK_STATUSES:
+            write_json(models / "block" / f"{rack}_{status}.json", {
+                "parent": "minecraft:block/cube_column",
+                "textures": {"side": f"{NS}:block/{rack}_{status}", "end": f"{NS}:block/switch_rack_top"}})
+        write_json(ASSETS / "blockstates" / f"{rack}.json",
+                   {"variants": {f"status={s}": {"model": f"{NS}:block/{rack}_{s}"} for s in RACK_STATUSES}})
+        write_json(models / "item" / f"{rack}.json", {"parent": f"{NS}:block/{rack}_online"})
 
     # UPS Rack.
     write_json(models / "block" / "ups_rack.json", {
@@ -230,7 +283,7 @@ def main() -> int:
     write_json(models / "item" / "ups_rack.json", {"parent": f"{NS}:block/ups_rack"})
 
     # Plain items.
-    for name in [f"battery_module_t{t}" for t in BATTERY_COLORS] + ["network_tool"]:
+    for name in [f"battery_module_t{t}" for t in BATTERY_COLORS] + ["network_tool"] + STORAGE_SERVERS:
         write_json(models / "item" / f"{name}.json",
                    {"parent": "minecraft:item/generated", "textures": {"layer0": f"{NS}:item/{name}"}})
 
@@ -274,6 +327,28 @@ def main() -> int:
         "item.rackmount.battery_module_t2": "Battery Module T2",
         "item.rackmount.battery_module_t3": "Battery Module T3",
         "item.rackmount.network_tool": "Network Tool",
+        "block.rackmount.storage_rack": "Storage Rack",
+        "block.rackmount.terminal": "Terminal",
+        "tooltip.rackmount.item_storage": "%s items, %s types",
+        "tooltip.rackmount.fluid_storage": "%s buckets, %s fluids",
+        "tooltip.rackmount.storage_id": "ID %s",
+        "tooltip.rackmount.storage_new": "New: gets its ID in a Storage Rack",
+        "message.rackmount.terminal.not_connected": "This Terminal is not part of a running network.",
+        "gui.rackmount.storage_priority": "Storage priority",
+        "gui.rackmount.slot.empty": "Empty",
+        "gui.rackmount.slot.offline": "Not in a running network",
+        "gui.rackmount.slot.mounted": "Connected",
+        "gui.rackmount.slot.waiting": "Connecting...",
+        "gui.rackmount.slot.conflict": "ID conflict: another rack has this server's ID",
+        "gui.rackmount.terminal.items": "Items",
+        "gui.rackmount.terminal.fluids": "Fluids",
+        "gui.rackmount.terminal.search": "Search (@mod)",
+        "gui.rackmount.terminal.sort.count": "By count",
+        "gui.rackmount.terminal.sort.name": "By name",
+        "gui.rackmount.terminal.item_types": "types",
+        "gui.rackmount.terminal.fluid_types": "fluids",
+        "gui.rackmount.terminal.stored": "Stored: %s",
+        "gui.rackmount.terminal.stored_mb": "Stored: %s mB",
         "tooltip.rackmount.battery_module": "Adds %s FE to the network pool in a UPS Rack",
         "message.rackmount.on": "on",
         "message.rackmount.off": "off",
@@ -298,10 +373,13 @@ def main() -> int:
     }
     for c in COLORS:
         lang[f"block.rackmount.{c}_cable"] = f"{title(c)} Network Cable"
+    for kind in STORAGE_KINDS:
+        for tier in TIER_COLORS:
+            lang[f"item.rackmount.{kind}_storage_server_t{tier}"] = f"{title(kind)} Storage Server T{tier}"
     write_json(ASSETS / "lang" / "en_us.json", lang)
 
     # Loot tables: every block drops itself.
-    for name in ["controller", "switch_rack", "ups_rack", "load_bank_rack"] + CABLES:
+    for name in ["controller", "switch_rack", "ups_rack", "load_bank_rack", "storage_rack", "terminal"] + CABLES:
         write_json(DATA / NS / "loot_table" / "blocks" / f"{name}.json", {
             "type": "minecraft:block",
             "pools": [{"rolls": 1, "bonus_rolls": 0,
@@ -310,7 +388,7 @@ def main() -> int:
             "random_sequence": f"{NS}:blocks/{name}"})
 
     write_json(DATA / "minecraft" / "tags" / "block" / "mineable" / "pickaxe.json",
-               {"replace": False, "values": [f"{NS}:{n}" for n in ["controller", "switch_rack", "ups_rack", "load_bank_rack"] + CABLES]})
+               {"replace": False, "values": [f"{NS}:{n}" for n in ["controller", "switch_rack", "ups_rack", "load_bank_rack", "storage_rack", "terminal"] + CABLES]})
 
     # Empty 9x5x9 GameTest structure. 3955 = Minecraft 1.21.1 data version.
     structure = DATA / NS / "structure" / "empty.nbt"

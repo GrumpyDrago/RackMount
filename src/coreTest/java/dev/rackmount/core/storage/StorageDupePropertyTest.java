@@ -53,6 +53,8 @@ class StorageDupePropertyTest {
         final Map<TestKey, Long> outside = new HashMap<>();
         /** Per key: storage + outside. Must never change. */
         final Map<TestKey, Long> total = new HashMap<>();
+        /** What a terminal would show, built only from tracked changes (null until tracking starts). */
+        StorageView<TestKey> view;
 
         Run(long seed) {
             rnd = new Random(seed);
@@ -111,8 +113,26 @@ class StorageDupePropertyTest {
         }
 
         String step() {
-            int choice = rnd.nextInt(13);
+            int choice = rnd.nextInt(15);
             switch (choice) {
+                case 13 -> {
+                    List<StorageUnit<TestKey>> mounted = units.stream().filter(StorageUnit::isMounted).toList();
+                    StorageUnit<TestKey> u = pick(mounted);
+                    if (u == null) {
+                        return "enable (none)";
+                    }
+                    boolean on = rnd.nextBoolean();
+                    assertTrue(net.setEnabled(u.id(), on));
+                    return on ? "enable" : "disable";
+                }
+                case 14 -> {
+                    if (view == null || rnd.nextInt(4) == 0) {
+                        view = new StorageView<>();
+                        view.reset(net.startTracking());
+                        return "start tracking";
+                    }
+                    return "tracking";
+                }
                 case 0, 1 -> {
                     if (openTransactions().size() < 5) {
                         transactions.add(net.begin());
@@ -188,7 +208,7 @@ class StorageDupePropertyTest {
                     List<StorageUnit<TestKey>> unmounted = units.stream().filter(u -> !u.isMounted()).toList();
                     StorageUnit<TestKey> u = pick(unmounted);
                     if (u != null) {
-                        assertTrue(net.mount(u, rnd.nextInt(4)));
+                        assertTrue(net.mount(u, rnd.nextInt(4), rnd.nextInt(4) != 0));
                     } else {
                         StorageUnit<TestKey> m = pick(units);
                         if (m != null) {
@@ -264,6 +284,10 @@ class StorageDupePropertyTest {
 
         void check(String context) {
             StorageInvariants.check(net, units, reservations, KEYS, context);
+            if (view != null) {
+                view.apply(net.drainChanges());
+                assertEquals(net.availableSnapshot(), view.asMap(), context + ": terminal view drifted from storage");
+            }
             for (TestKey key : KEYS) {
                 long inUnits = 0;
                 for (StorageUnit<TestKey> u : units) {

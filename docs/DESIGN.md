@@ -70,12 +70,12 @@ A digital storage, processing and autocrafting mod built around **server racks**
 | UPS Rack | 0 | Battery modules (`upsModuleSlots`, default 4) | Adds capacity to the energy pool (§6.2). Draws nothing. |
 | Load Bank Rack (creative) | 1 | — | Creative-only test load (no recipe): draws `loadBankRackDraw` with the normal rack settings, so players and pack makers can try power setups. |
 | Machine Rack | 1 | 1 Machine Server | Runs one machine type virtually. |
-| Storage Rack | 1 | up to 8 Storage Servers | Item / fluid / chemical storage. |
+| Storage Rack | 1 | 8 Storage Server slots | Item / fluid / chemical storage. Right-click opens its screen: the 8 slots (state shown per slot: empty, offline, mounted, waiting, ID conflict) and its storage priority (§8.4). The slots are not exposed to hoppers or pipes. Breaking it drops the servers; their contents stay in the registry (§8.2). |
 | Pattern Rack | 1 | up to 9 Patterns | Makes patterns available for autocrafting. |
 | Compute Rack | 2 | Memory + Co-processor modules | Runs crafting jobs. |
 | Interface Rack | 1 | — | Item/fluid exchange with adjacent external inventories (§9). |
 | Security Rack | 0 | up to 18 Access Cards | Access control (§10). Max one per network. |
-| Terminal | 1 | — | Player access to storage + crafting requests. |
+| Terminal | 1 | — | Player access to storage + crafting requests. Items and Fluids tabs, search (`@mod` filters by mod), sort by count or name (§14.4). Items: click takes a stack, right-click half, shift-click into the inventory; clicking with an item inserts it (right-click: one); shift-clicking an inventory slot inserts it. Fluids: click a fluid with an empty container to fill it; click with a filled container to pour it in. Works only while the Terminal itself is powered. |
 | Pattern Terminal | 1 | — | Terminal + pattern encoding. |
 
 ### 3.2 Items
@@ -83,8 +83,8 @@ A digital storage, processing and autocrafting mod built around **server racks**
 | Item | Notes |
 |---|---|
 | Machine Server | **One item** with a `server_type` data component (§7). Not one item per machine. |
-| Item Storage Server T1–T4 | Contents stored in world save data, referenced by ID (§8.2). |
-| Fluid Storage Server T1–T4 | Same, in mB. |
+| Item Storage Server T1–T4 | Contents stored in world save data, referenced by ID (§8.2). The ID is assigned when the server first goes into a Storage Rack. Tooltip: tier, capacity, type limit and a short ID; never the contents. Stacks to 1. |
+| Fluid Storage Server T1–T4 | Same, in mB. The ID records its kind: a fluid ID never mounts as items and vice versa. |
 | Chemical Storage Server T1–T4 | Usable only when Mekanism is installed (§12). |
 | Blank Pattern / Encoded Pattern | Crafting or processing pattern (§9). |
 | Memory Module T1–T3 | Compute Rack: max items in flight per job. |
@@ -150,6 +150,7 @@ A digital storage, processing and autocrafting mod built around **server racks**
 - **Restart delay:** a rack shut down for lack of power waits `restartDelayTicks` (default 20) before it may restart, so a fluctuating supply does not switch racks every tick. While it waits, its share of energy is set aside in the order, so less important racks cannot take it.
 - **Critical** toggle (per rack, in the rack's settings, separate from priority): critical racks stay up as long as any energy remains; all non-critical racks shut down first, then critical racks by priority. The Controller is always critical. Default **on** for Storage Racks, Security Rack and Terminals; **off** for everything else.
 - **Losing power never deletes items.** Storage becomes inaccessible, not lost: the network keeps its storage mounted and saved, but players and machines only reach it through the powered view (`NetworkState.accessibleItems`). In-progress operations pause and resume; inputs are never consumed without outputs.
+- **Per Storage Rack:** a server in a Storage Rack that is off (shortage or no port) stays mounted and saved, but is **disabled**: it takes no part in inserts, extracts or the Terminal view, and reservations held in it are released (as on unmount, §8.3). It comes back when its rack is powered again.
 
 ---
 
@@ -220,7 +221,10 @@ Configured in the Controller (or any Terminal with Configure permission): name, 
 - Storage Server items hold **only a UUID** in a data component. Contents live in a `SavedData` (on the overworld) keyed by UUID.
   - Reason: large contents on the item bloat chunk/player data and can exceed packet limits, which can lock players out of a world.
 - **Ownership:** `world/StorageRegistry` (the SavedData) owns contents while a server is not mounted. Mounting **checks out** the contents to one network, whose thread then owns them; unmounting or stopping the network **checks them in** again (applied on the main thread at end of tick). While checked out, the registry copy is refreshed from network snapshots at save time (§14.2).
-- **Duplicate UUIDs** (e.g. creative copy): a UUID can be mounted in only one rack at a time. The registry refuses a check-out while another network holds the UUID; that mount shows "ID conflict" and is read-only/inert.
+- **Duplicate UUIDs** (e.g. creative copy): a UUID can be mounted in only one rack at a time. Check-out is **strict**: the registry refuses it while *any* network holds the UUID, the same network included, so contents can never be checked out twice or checked in stale.
+  - Within one network, one slot wins per UUID (the one already mounted, else the first found); the others show **ID conflict** and are inert.
+  - A copy in another network shows **ID conflict** and retries every tick; it mounts once the holder lets go.
+  - A server moved within its own network shows **Waiting** for the one tick until its contents are checked in, then mounts again.
 - **Missing mods:** an entry whose item no longer decodes (mod removed) is kept as raw NBT and written back unchanged, so adding the mod back restores it.
 - Orphaned data (item destroyed) is kept; admin command `/rackmount storage purge <uuid>` removes it.
 - **Type limit** per server (default 63) and **capacity** per tier (§11).
@@ -243,7 +247,7 @@ Details (implemented in `core/storage`, Phase 1):
 Rules: an item is never counted in two places; a failed world insert (main thread) always rolls back. Every path that moves items must have a dupe test (§16).
 
 ### 8.4 Priority
-Storage Racks have priority; inserts go to highest-priority server that accepts the item, extracts come from lowest priority first. Ties: for inserts, servers that already hold the key come first (saves type slots), then mount order; for extracts, mount order.
+Storage Racks have a **storage priority** (−99..99, default 0, set in the rack screen), separate from the power priority (§6.4); every server in the rack uses it. Inserts go to highest-priority server that accepts the item, extracts come from lowest priority first. Ties: for inserts, servers that already hold the key come first (saves type slots), then mount order; for extracts, mount order.
 
 ---
 
@@ -302,15 +306,18 @@ Storage Racks have priority; inserts go to highest-priority server that accepts 
 | Group overhead | +2 FE/t per member beyond the first |
 | Max group size | 16 |
 | Sleep after / idle fraction / wake | 600 ticks / 10% / 40 ticks |
-| Item Storage T1–T4 capacity | 16k / 64k / 256k / 1M items, 63 types |
+| Item Storage T1–T4 capacity | 16,000 / 64,000 / 256,000 / 1,000,000 items, 63 types |
 | Item Storage T1–T4 idle | 2 / 4 / 8 / 16 FE/t |
-| Fluid Storage T1–T4 | 64 / 256 / 1,024 / 4,096 buckets |
+| Fluid Storage T1–T4 | 64 / 256 / 1,024 / 4,096 buckets, 63 types |
+| Fluid Storage T1–T4 idle | 2 / 4 / 8 / 16 FE/t |
+| Storage Rack idle / ports | 4 FE/t (+ its servers) / 1 |
+| Terminal idle / ports | 4 FE/t / 1 |
 | Battery Module T1–T3 | 1M / 4M / 16M FE |
 | Compute Rack idle | 16 FE/t (+ active 32 FE/t per running job) |
 | Memory Module T1–T3 | 1k / 4k / 16k items in flight |
 | Co-processor T1–T3 | 1 / 2 / 4 parallel jobs |
 | Interface export interval | 10 ticks, backoff to 100 when idle |
-| Terminal sync rate | 4 Hz |
+| Terminal sync rate | every 5 ticks (4 Hz) |
 | Max network blocks | 32,768 (includes cables) |
 | Rebuild debounce / max delay | 2 / 20 ticks |
 | Max catch-up ticks | 20 |
@@ -385,6 +392,7 @@ rackmount/
   - This bounded wait is the only time the main thread waits on network threads, and only during a save.
 - **Save consistency:** storage contents, reservations, job state, group buffers and Interface buffers of a network are written from the **same** snapshot, never mixed from different points in time. Otherwise a crash between two writes could duplicate or lose items (e.g. job outputs already in storage while the job is saved as still running).
 - **Server stop:** on `ServerStoppingEvent` (before the final save) all pending effects and check-ins are applied; the final save then takes its snapshots as above; on `ServerStoppedEvent` networks are stopped (returning their storage) and the pool shuts down within `shutdownTimeout`. Phase 7 must make pending export effects safe to drain here (or roll them back into storage) before relying on this.
+- **Player requests** (Terminal insert/extract/fill/pour) run as a query on the network thread whose result comes back as an effect. Items leave the player before the request; if the network has stopped before the request runs, the query fails and everything goes back to the player (a plain command would be silently dropped). On server stop, pending requests are awaited (within `shutdownTimeout`) before effects are drained, so none are lost.
 - **Planner** threads read immutable snapshots only.
 
 ### 14.3 Interface Rack I/O (the only world-facing logistics)
@@ -393,6 +401,7 @@ rackmount/
 
 ### 14.4 Client sync
 - Terminals receive full list on open, then **deltas** at 4 Hz, generated from network snapshots and sent by the main thread.
+- How (Phase 5): while any Terminal of a network is open, its `NetworkStorage` tracks which keys changed. The first Terminal to open starts tracking and gets a full copy; every `terminalSyncTicks` the main thread asks for the changes (new amount per changed key, 0 = gone), applies them to its own copy and sends them to every open Terminal. A Terminal opened later is sent the full list from that copy. When the last one closes, tracking stops. Packets hold at most 512 entries; only the first of a full list resets the client's view.
 
 ---
 
@@ -500,6 +509,11 @@ Read docs/DESIGN.md before making changes. It is the source of truth.
 | 2026-12-19 | Power shutdown order is strict (as for ports) and racks shut down for lack of power wait `restartDelayTicks` before restarting, their share set aside meanwhile. |
 | 2026-12-19 | Controller energy reaches the network through an inbox emptied at the start of each network tick, not a queued command, so a late network thread never starves a tick it was paid for. Network energy is saved in the storage SavedData, keyed by Controller. |
 | 2026-12-19 | Phase 3 "no main-thread waits" is proven by automated instrumentation (Rackmount's main-thread time per tick) in a GameTest that freezes all 100 network threads, plus a core test with frozen workers, instead of a manual spark run. |
+| 2026-12-20 | Phase 5: Storage Rack has a screen with 8 server slots (a fixed layout constant, not config) and a storage priority −99..99 separate from power priority. Storage Racks and Terminals are critical by default (§6.4). |
+| 2026-12-20 | Phase 5: fluids are a tab in the Terminal (fill/pour with containers, all or nothing per container); Storage Server tooltips show tier, capacity, type limit and a short ID, never contents. |
+| 2026-12-20 | Storage check-out is strict, also against the same network (fixes a Phase 3 case where a failed re-mount could check in stale contents). Conflicting and waiting mounts retry every tick. Registry entries record their kind (item/fluid); save format 2, older entries load as items. |
+| 2026-12-20 | Servers in an unpowered Storage Rack stay mounted but disabled (no access, reservations released); a network that is not online disables all its storage. |
+| 2026-12-20 | Terminal requests run as network-thread queries (not commands) so a stopped network gives items back; server stop awaits pending requests. Terminal deltas come from change tracking in `NetworkStorage` while Terminals are open. |
 
 ---
 

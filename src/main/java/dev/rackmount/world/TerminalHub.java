@@ -1,0 +1,390 @@
+package dev.rackmount.world;
+
+import com.mojang.logging.LogUtils;
+import dev.rackmount.config.RackmountConfig;
+import dev.rackmount.content.block.RackStatus;
+import dev.rackmount.core.power.PowerSnapshot;
+import dev.rackmount.core.storage.NetworkStorage;
+import dev.rackmount.core.storage.Reservation;
+import dev.rackmount.core.storage.StorageTransaction;
+import dev.rackmount.core.storage.StorageView;
+import dev.rackmount.packet.TerminalContentsPayload;
+import dev.rackmount.storage.FluidKey;
+import dev.rackmount.storage.ItemKey;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.ItemStack;
+import net.neoforged.neoforge.capabilities.Capabilities;
+import net.neoforged.neoforge.fluids.FluidStack;
+import net.neoforged.neoforge.fluids.capability.IFluidHandler;
+import net.neoforged.neoforge.fluids.capability.IFluidHandlerItem;
+import net.neoforged.neoforge.network.PacketDistributor;
+import org.slf4j.Logger;
+
+/**
+ * The open Terminals of one running network (DESIGN.md §14.4). Main thread only.
+ *
+ * <p>Contents: while any terminal is open, the network tracks changes; every
+ * {@code terminalSyncTicks} the hub collects them into its own copy and sends them to each player.
+ * A player who just opened a terminal gets the full list from that copy.
+ *
+ * <p>Moving items: every move is a storage transaction on the network thread (CLAUDE.md rule 5).
+ * Items leave the player before the request and whatever storage does not take comes back; items
+ * leave storage before they are handed out, and what the player cannot hold is dropped at their
+ * feet. If the network stops before a request runs, the items go back to the player. Nothing is
+ * ever both in storage and with the player.
+ */
+final class TerminalHub {
+
+    private static final Logger LOGGER = LogUtils.getLogger();
+    /** Entries per contents packet. */
+    private static final int CHUNK = 512;
+
+    /** What the network sent: everything (after start of tracking) or what changed. */
+    private record Contents(boolean full, Map<ItemKey, Long> items, Map<FluidKey, Long> fluids) {
+    }
+
+    private final NetworkManager.Running running;
+    private final List<TerminalSession> sessions = new ArrayList<>();
+    private final StorageView<ItemKey> items = new StorageView<>();
+    private final StorageView<FluidKey> fluids = new StorageView<>();
+    /** The network tracks changes for us. */
+    private boolean tracking;
+    /** {@link #items} and {@link #fluids} hold a full copy. */
+    private boolean ready;
+    private boolean queryInFlight;
+    /** Game time of the last delta query (or of the start of tracking). */
+    private long lastSync;
+
+    TerminalHub(NetworkManager.Running running) {
+        this.running = running;
+    }
+
+    TerminalSession open(ServerPlayer player, BlockPos terminal) {
+        TerminalSession session = new TerminalSession(player, terminal, this);
+        sessions.add(session);
+        return session;
+    }
+
+    int sessionCount() {
+        return sessions.size();
+    }
+
+    /** The network stops: close every terminal screen on it. */
+    void closeAll() {
+        for (TerminalSession s : List.copyOf(sessions)) {
+            s.closed = true;
+            if (s.player.containerMenu == s.menu) {
+                s.player.closeContainer();
+            }
+        }
+        sessions.clear();
+    }
+
+    // ---- per tick ------------------------------------------------------------------------------
+
+    void tick(RuntimeService service, long now) {
+        PowerSnapshot<BlockPos> power = running.link.snapshot();
+        sessions.removeIf(s -> {
+            boolean gone = s.closed || s.menu == null || s.player.isRemoved() || s.player.containerMenu != s.menu
+                    || !running.topology.contains(s.terminal);
+            if (gone && !s.closed) {
+                s.closed = true;
+                if (s.player.containerMenu == s.menu) {
+                    s.player.closeContainer(); // the terminal left this network
+                }
+            }
+            return gone;
+        });
+        for (TerminalSession s : sessions) {
+            if (running.ports != null && running.ports.disabled().contains(s.terminal)) {
+                s.status = RackStatus.NO_PORT;
+            } else {
+                s.status = power.isPowered(s.terminal) ? RackStatus.ONLINE : RackStatus.NO_POWER;
+            }
+        }
+        if (sessions.isEmpty()) {
+            if (tracking && !queryInFlight) {
+                service.post(running.host, n -> {
+                    n.items().stopTracking();
+                    n.fluids().stopTracking();
+                });
+                tracking = false;
+                ready = false;
+                items.clear();
+                fluids.clear();
+            }
+            return;
+        }
+        if (ready) {
+            for (TerminalSession s : sessions) {
+                if (!s.initialized) {
+                    sendFull(s);
+                }
+            }
+        }
+        if (queryInFlight) {
+            return;
+        }
+        if (!tracking) {
+            tracking = true;
+            lastSync = now;
+            queryInFlight = true;
+            service.transfer(running.host,
+                    n -> new Contents(true, n.items().startTracking(), n.fluids().startTracking()),
+                    this::received, this::queryFailed);
+        } else if (now - lastSync >= RackmountConfig.TERMINAL_SYNC_TICKS.get()) {
+            lastSync = now;
+            queryInFlight = true;
+            service.transfer(running.host,
+                    n -> new Contents(false, n.items().drainChanges(), n.fluids().drainChanges()),
+                    this::received, this::queryFailed);
+        }
+    }
+
+    private void received(Contents c) {
+        queryInFlight = false;
+        if (c.full()) {
+            items.reset(c.items());
+            fluids.reset(c.fluids());
+            ready = true;
+            for (TerminalSession s : sessions) {
+                sendFull(s);
+            }
+            return;
+        }
+        items.apply(c.items());
+        fluids.apply(c.fluids());
+        if (c.items().isEmpty() && c.fluids().isEmpty()) {
+            return;
+        }
+        for (TerminalSession s : sessions) {
+            if (s.initialized) {
+                send(s, false, c.items(), c.fluids());
+            }
+        }
+    }
+
+    private void queryFailed() {
+        queryInFlight = false;
+        tracking = false;
+        ready = false;
+    }
+
+    private void sendFull(TerminalSession s) {
+        send(s, true, items.asMap(), fluids.asMap());
+        s.initialized = true;
+    }
+
+    /** Sends in parts of at most {@value #CHUNK} entries; only the first part resets. */
+    private static void send(TerminalSession s, boolean reset, Map<ItemKey, Long> itemMap, Map<FluidKey, Long> fluidMap) {
+        if (s.menu == null) {
+            return;
+        }
+        List<Map.Entry<ItemKey, Long>> itemList = new ArrayList<>(itemMap.entrySet());
+        List<Map.Entry<FluidKey, Long>> fluidList = new ArrayList<>(fluidMap.entrySet());
+        int i = 0;
+        int f = 0;
+        boolean first = true;
+        while (first || i < itemList.size() || f < fluidList.size()) {
+            int itemEnd = Math.min(itemList.size(), i + CHUNK);
+            int fluidEnd = Math.min(fluidList.size(), f + Math.max(0, CHUNK - (itemEnd - i)));
+            TerminalContentsPayload payload = new TerminalContentsPayload(s.menu.containerId, reset && first,
+                    List.copyOf(itemList.subList(i, itemEnd)), List.copyOf(fluidList.subList(f, fluidEnd)));
+            PacketDistributor.sendToPlayer(s.player, payload);
+            s.sent(payload);
+            i = itemEnd;
+            f = fluidEnd;
+            first = false;
+        }
+    }
+
+    // ---- moving items --------------------------------------------------------------------------
+
+    private boolean usable(TerminalSession s) {
+        return !s.closed && s.menu != null && s.status == RackStatus.ONLINE && s.player.containerMenu == s.menu;
+    }
+
+    void insertCarried(TerminalSession s, boolean one) {
+        if (!usable(s) || s.menu.getCarried().isEmpty()) {
+            return;
+        }
+        ItemStack carried = s.menu.getCarried();
+        ItemStack moving = one ? carried.split(1) : carried.copyAndClear();
+        s.menu.setCarried(carried);
+        insert(s, moving, true);
+    }
+
+    void insertFromSlot(TerminalSession s, Slot slot) {
+        if (!usable(s) || !slot.hasItem()) {
+            return;
+        }
+        ItemStack moving = slot.remove(slot.getItem().getCount());
+        slot.setChanged();
+        insert(s, moving, false);
+    }
+
+    /** {@code moving} has already left the player. */
+    private void insert(TerminalSession s, ItemStack moving, boolean toCursor) {
+        if (moving.isEmpty()) {
+            return;
+        }
+        ItemKey key = ItemKey.of(moving);
+        int count = moving.getCount();
+        RuntimeService.get(s.player.server).transfer(running.host,
+                n -> n.accessibleItems().map(st -> insertUpTo(st, key, count)).orElse(0L),
+                moved -> Transfers.give(s.player, s.menu, key.toStack((int) (count - moved)), toCursor),
+                () -> Transfers.give(s.player, s.menu, moving, toCursor));
+    }
+
+    void extract(TerminalSession s, ItemKey key, int amount, boolean toInventory) {
+        if (!usable(s)) {
+            return;
+        }
+        int max = key.toStack(1).getMaxStackSize();
+        int wanted = Math.clamp(amount, 1, max);
+        RuntimeService.get(s.player.server).transfer(running.host,
+                n -> n.accessibleItems().map(st -> extractUpTo(st, key, wanted)).orElse(0L),
+                got -> Transfers.give(s.player, s.menu, key.toStack(got.intValue()), !toInventory),
+                () -> { });
+    }
+
+    /**
+     * Fills the container on the cursor. The container leaves the cursor, exactly the amount it
+     * accepts is taken from storage (all or nothing), and it comes back filled.
+     */
+    void fill(TerminalSession s, FluidKey key) {
+        if (!usable(s) || s.menu.getCarried().isEmpty()) {
+            return;
+        }
+        ItemStack container = s.menu.getCarried().copyWithCount(1);
+        IFluidHandlerItem probe = container.getCapability(Capabilities.FluidHandler.ITEM);
+        if (probe == null) {
+            return;
+        }
+        int wanted = probe.fill(key.toStack(Integer.MAX_VALUE), IFluidHandler.FluidAction.SIMULATE);
+        if (wanted <= 0) {
+            return;
+        }
+        s.menu.getCarried().shrink(1);
+        RuntimeService service = RuntimeService.get(s.player.server);
+        service.transfer(running.host,
+                n -> n.accessibleFluids().map(st -> extractExact(st, key, wanted)).orElse(0L),
+                got -> {
+                    if (got == 0) {
+                        Transfers.give(s.player, s.menu, container, true);
+                        return;
+                    }
+                    IFluidHandlerItem handler = container.getCapability(Capabilities.FluidHandler.ITEM);
+                    int filled = handler == null ? 0 : handler.fill(key.toStack(got.intValue()), IFluidHandler.FluidAction.EXECUTE);
+                    ItemStack result = handler == null ? container : handler.getContainer();
+                    if (filled < got) {
+                        returnFluid(service, key, got - filled);
+                    }
+                    Transfers.give(s.player, s.menu, result, true);
+                },
+                () -> Transfers.give(s.player, s.menu, container, true));
+    }
+
+    /**
+     * Pours the container on the cursor in. Storage takes all of its fluid or none; only then is the
+     * container emptied.
+     */
+    void pour(TerminalSession s) {
+        if (!usable(s) || s.menu.getCarried().isEmpty()) {
+            return;
+        }
+        ItemStack container = s.menu.getCarried().copyWithCount(1);
+        IFluidHandlerItem probe = container.getCapability(Capabilities.FluidHandler.ITEM);
+        if (probe == null) {
+            return;
+        }
+        FluidStack offered = probe.drain(Integer.MAX_VALUE, IFluidHandler.FluidAction.SIMULATE);
+        if (offered.isEmpty()) {
+            return;
+        }
+        FluidKey key = FluidKey.of(offered);
+        int amount = offered.getAmount();
+        s.menu.getCarried().shrink(1);
+        RuntimeService service = RuntimeService.get(s.player.server);
+        service.transfer(running.host,
+                n -> n.accessibleFluids().map(st -> insertExact(st, key, amount)).orElse(0L),
+                stored -> {
+                    if (stored == 0) {
+                        Transfers.give(s.player, s.menu, container, true);
+                        return;
+                    }
+                    IFluidHandlerItem handler = container.getCapability(Capabilities.FluidHandler.ITEM);
+                    FluidStack drained = handler == null ? FluidStack.EMPTY
+                            : handler.drain(key.toStack(amount), IFluidHandler.FluidAction.EXECUTE);
+                    if (drained.getAmount() < amount) {
+                        // The container broke its own simulation: take back what it did not give.
+                        takeBackFluid(service, key, amount - drained.getAmount());
+                    }
+                    Transfers.give(s.player, s.menu, handler == null ? container : handler.getContainer(), true);
+                },
+                () -> Transfers.give(s.player, s.menu, container, true));
+    }
+
+    private void returnFluid(RuntimeService service, FluidKey key, long amount) {
+        service.transfer(running.host, n -> n.accessibleFluids().map(st -> insertUpTo(st, key, amount)).orElse(0L),
+                stored -> {
+                    if (stored < amount) {
+                        LOGGER.warn("A container refused {} mB of {} it said it would take; {} mB could not be stored",
+                                amount, key, amount - stored);
+                    }
+                }, () -> LOGGER.warn("Lost {} mB of {}: network stopped while returning it", amount, key));
+    }
+
+    private void takeBackFluid(RuntimeService service, FluidKey key, long amount) {
+        service.transfer(running.host, n -> n.accessibleFluids().map(st -> extractUpTo(st, key, amount)).orElse(0L),
+                taken -> {
+                    if (taken < amount) {
+                        LOGGER.warn("A container gave {} mB less {} than it said; {} mB could not be taken back",
+                                amount, key, amount - taken);
+                    }
+                }, () -> { });
+    }
+
+    // ---- transactions (network thread) -----------------------------------------------------------
+
+    private static <K> long insertUpTo(NetworkStorage<K> storage, K key, long amount) {
+        StorageTransaction<K> tx = storage.begin();
+        long moved = tx.reserveInsertUpTo(key, amount).commit();
+        tx.commit();
+        return moved;
+    }
+
+    private static <K> long insertExact(NetworkStorage<K> storage, K key, long amount) {
+        StorageTransaction<K> tx = storage.begin();
+        Reservation<K> r = tx.reserveInsert(key, amount);
+        if (r == null) {
+            return 0;
+        }
+        long moved = r.commit();
+        tx.commit();
+        return moved;
+    }
+
+    private static <K> long extractUpTo(NetworkStorage<K> storage, K key, long amount) {
+        StorageTransaction<K> tx = storage.begin();
+        long moved = tx.reserveExtractUpTo(key, amount).commit();
+        tx.commit();
+        return moved;
+    }
+
+    private static <K> long extractExact(NetworkStorage<K> storage, K key, long amount) {
+        StorageTransaction<K> tx = storage.begin();
+        Reservation<K> r = tx.reserveExtract(key, amount);
+        if (r == null) {
+            return 0;
+        }
+        long moved = r.commit();
+        tx.commit();
+        return moved;
+    }
+}

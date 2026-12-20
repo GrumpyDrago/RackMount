@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "status=offline": {
+      "model": "rackmount:block/terminal_offline"
+    },
+    "status=online": {
+      "model": "rackmount:block/terminal_online"
+    },
+    "status=no_power": {
+      "model": "rackmount:block/terminal_no_power"
+    },
+    "status=no_port": {
+      "model": "rackmount:block/terminal_no_port"
+    }
+  }
+}

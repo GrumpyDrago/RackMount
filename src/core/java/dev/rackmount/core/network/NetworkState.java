@@ -12,15 +12,25 @@ import java.util.UUID;
  * Everything one network owns at runtime. Lives on the network's thread only (CLAUDE.md rule 2);
  * other threads see it through commands and immutable snapshots.
  *
- * @param <K> storage key type
+ * <p>Each storage unit may belong to a rack. A unit is enabled only while the network is online
+ * and its rack is powered (DESIGN.md Â§6.4: storage of a rack without power or port is
+ * inaccessible, never lost). A unit without a rack only needs the network to be online.
+ *
+ * @param <I> item key type
+ * @param <F> fluid key type
  * @param <P> position type
  */
-public final class NetworkState<K, P> {
+public class NetworkState<I, F, P> {
 
     private final long id;
     private Topology<P> topology;
-    private final NetworkStorage<K> items = new NetworkStorage<>();
+    private final NetworkStorage<I> items = new NetworkStorage<>();
+    private final NetworkStorage<F> fluids = new NetworkStorage<>();
     private final NetworkPower<P> power;
+    /** The rack each mounted unit is in; a null value means "no rack". */
+    private final Map<UUID, P> unitRacks = new HashMap<>();
+    private long enabledForVersion = -1;
+    private boolean racksChanged;
 
     /** A network without power settings: always online (tests). */
     public NetworkState(long id, Topology<P> topology) {
@@ -46,44 +56,130 @@ public final class NetworkState<K, P> {
     }
 
     /**
-     * All mounted storage, powered or not. For bookkeeping (mount, unmount, snapshots); players and
-     * machines go through {@link #accessibleItems()}.
+     * All mounted item storage, enabled or not. For bookkeeping (mount, unmount, snapshots);
+     * players and machines go through {@link #accessibleItems()}.
      */
-    public NetworkStorage<K> items() {
+    public NetworkStorage<I> items() {
         return items;
     }
 
+    /** All mounted fluid storage; see {@link #items()}. */
+    public NetworkStorage<F> fluids() {
+        return fluids;
+    }
+
     /**
-     * Storage as players and machines see it: empty while the network has no power (DESIGN.md §6.4:
-     * storage becomes inaccessible, never lost).
+     * Item storage as players and machines see it: empty while the network has no power (DESIGN.md
+     * Â§6.4: storage becomes inaccessible, never lost). Units of unpowered racks are disabled inside.
      */
-    public Optional<NetworkStorage<K>> accessibleItems() {
+    public Optional<NetworkStorage<I>> accessibleItems() {
         return power.online() ? Optional.of(items) : Optional.empty();
+    }
+
+    /** Fluid storage as players and machines see it; see {@link #accessibleItems()}. */
+    public Optional<NetworkStorage<F>> accessibleFluids() {
+        return power.online() ? Optional.of(fluids) : Optional.empty();
     }
 
     public NetworkPower<P> power() {
         return power;
     }
 
+    // ---- storage units in racks ----------------------------------------------------------------
+
+    /** Mounts an item unit in {@code rack} (null: no rack). False if its id is already mounted. */
+    public boolean mountItems(StorageUnit<I> unit, int priority, P rack) {
+        if (isMounted(unit.id()) || !items.mount(unit, priority, powered(rack))) {
+            return false;
+        }
+        unitRacks.put(unit.id(), rack);
+        return true;
+    }
+
+    /** Mounts a fluid unit in {@code rack} (null: no rack). False if its id is already mounted. */
+    public boolean mountFluids(StorageUnit<F> unit, int priority, P rack) {
+        if (isMounted(unit.id()) || !fluids.mount(unit, priority, powered(rack))) {
+            return false;
+        }
+        unitRacks.put(unit.id(), rack);
+        return true;
+    }
+
+    public boolean isMounted(UUID unit) {
+        return items.isMounted(unit) || fluids.isMounted(unit);
+    }
+
+    public Optional<StorageUnit<I>> unmountItems(UUID unit) {
+        Optional<StorageUnit<I>> removed = items.unmount(unit);
+        removed.ifPresent(u -> unitRacks.remove(u.id()));
+        return removed;
+    }
+
+    public Optional<StorageUnit<F>> unmountFluids(UUID unit) {
+        Optional<StorageUnit<F>> removed = fluids.unmount(unit);
+        removed.ifPresent(u -> unitRacks.remove(u.id()));
+        return removed;
+    }
+
+    /** A mounted unit's rack or storage priority changed. */
+    public void updateUnit(UUID unit, P rack, int priority) {
+        if (!isMounted(unit)) {
+            return;
+        }
+        unitRacks.put(unit, rack);
+        items.setPriority(unit, priority);
+        fluids.setPriority(unit, priority);
+        racksChanged = true;
+        refreshEnabled();
+    }
+
+    private boolean powered(P rack) {
+        return power.online() && (rack == null || power.isPowered(rack));
+    }
+
+    /** Enables exactly the units whose rack is powered; cheap when nothing changed. */
+    private void refreshEnabled() {
+        long version = power.gauge().version();
+        if (version == enabledForVersion && !racksChanged) {
+            return;
+        }
+        enabledForVersion = version;
+        racksChanged = false;
+        unitRacks.forEach((unit, rack) -> {
+            boolean on = powered(rack);
+            if (!items.setEnabled(unit, on)) {
+                fluids.setEnabled(unit, on);
+            }
+        });
+    }
+
+    // ---- ticking and saving --------------------------------------------------------------------
+
     /** One network tick. */
     public void tick(long tick) {
         power.tick(tick);
+        refreshEnabled();
     }
 
     /**
-     * Immutable copy of everything this network persists, taken at one instant (DESIGN.md §14.2,
+     * Immutable copy of everything this network persists, taken at one instant (DESIGN.md Â§14.2,
      * save consistency): its mounted storage units and its stored energy.
      */
-    public Snapshot<K> snapshot() {
+    public Snapshot<I, F> snapshot() {
         power.collectInbox(); // energy already accepted by the Controller is part of this instant
-        Map<UUID, Map<K, Long>> units = new HashMap<>();
-        for (StorageUnit<K> unit : items.units()) {
-            units.put(unit.id(), unit.contents());
+        Map<UUID, Map<I, Long>> itemUnits = new HashMap<>();
+        for (StorageUnit<I> unit : items.units()) {
+            itemUnits.put(unit.id(), unit.contents());
         }
-        return new Snapshot<>(id, Map.copyOf(units), power.stored());
+        Map<UUID, Map<F, Long>> fluidUnits = new HashMap<>();
+        for (StorageUnit<F> unit : fluids.units()) {
+            fluidUnits.put(unit.id(), unit.contents());
+        }
+        return new Snapshot<>(id, Map.copyOf(itemUnits), Map.copyOf(fluidUnits), power.stored());
     }
 
     /** What a network contributes to a save. */
-    public record Snapshot<K>(long networkId, Map<UUID, Map<K, Long>> unitContents, long energy) {
+    public record Snapshot<I, F>(long networkId, Map<UUID, Map<I, Long>> itemUnits,
+                                 Map<UUID, Map<F, Long>> fluidUnits, long energy) {
     }
 }

@@ -8,7 +8,7 @@ import dev.rackmount.content.block.RackStatus;
 import dev.rackmount.content.blockentity.RackBlockEntity;
 import dev.rackmount.content.blockentity.UpsRackBlockEntity;
 import dev.rackmount.core.network.NetworkIndex;
-import dev.rackmount.core.network.NetworkState;
+
 import dev.rackmount.core.network.NodeKind;
 import dev.rackmount.core.network.PortBudget;
 import dev.rackmount.core.network.RebuildScheduler;
@@ -18,7 +18,7 @@ import dev.rackmount.core.power.PowerAllocator;
 import dev.rackmount.core.power.PowerLink;
 import dev.rackmount.core.power.PowerSnapshot;
 import dev.rackmount.core.runtime.NetworkHost;
-import dev.rackmount.storage.ItemKey;
+
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -32,6 +32,7 @@ import java.util.Optional;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -66,7 +67,7 @@ public final class NetworkManager {
     static final class Running {
         final BlockPos controller;
         final NetworkKey key;
-        final NetworkHost<NetworkState<ItemKey, BlockPos>> host;
+        final NetworkHost<RackNetwork> host;
         /** Energy in, power snapshots out (lock-free). */
         final PowerLink<BlockPos> link;
         Topology<BlockPos> topology;
@@ -76,8 +77,12 @@ public final class NetworkManager {
         long shownVersion = -1;
         boolean powerDirty;
         boolean statusDirty = true;
+        /** Storage Servers in its racks, mounted in the network (DESIGN.md §8.2). */
+        final StorageMounts storage = new StorageMounts(this);
+        /** Its open Terminals (DESIGN.md §14.4). */
+        final TerminalHub terminals = new TerminalHub(this);
 
-        Running(BlockPos controller, NetworkKey key, NetworkHost<NetworkState<ItemKey, BlockPos>> host,
+        Running(BlockPos controller, NetworkKey key, NetworkHost<RackNetwork> host,
                 PowerLink<BlockPos> link) {
             this.controller = controller;
             this.key = key;
@@ -110,7 +115,10 @@ public final class NetworkManager {
         if (m != null) {
             RuntimeService service = RuntimeService.current(level.getServer());
             if (service != null) {
-                m.running.values().forEach(r -> stop(service, r));
+                m.running.values().forEach(r -> {
+                    r.terminals.closeAll();
+                    service.stopNetwork(r.host); // the level is unloading: leave its blocks alone
+                });
             }
             m.running.clear();
             m.index.clear();
@@ -173,6 +181,8 @@ public final class NetworkManager {
                 configure(service, r);
             }
             service.tick(r.host, now);
+            r.storage.tick(level, service);
+            r.terminals.tick(service, now);
             showPower(r);
         }
     }
@@ -248,13 +258,19 @@ public final class NetworkManager {
                 service.updateTopology(r.host, t);
                 r.topology = t;
                 r.powerDirty = true;
+                r.storage.dirty = true;
             }
             r.statusDirty = true;
         }
     }
 
-    /** Stops a network; it takes the energy still in its inbox before reporting what it has. */
-    private static void stop(RuntimeService service, Running r) {
+    /**
+     * Stops a network: closes its terminals, then the network hands back its storage and takes the
+     * energy still in its inbox before reporting what it has.
+     */
+    private void stop(RuntimeService service, Running r) {
+        r.terminals.closeAll();
+        StorageMounts.showOffline(level, r.topology);
         service.stopNetwork(r.host);
     }
 
@@ -319,6 +335,32 @@ public final class NetworkManager {
         }
     }
 
+    /** A Storage Rack's servers or storage priority changed: remount its network's storage next tick. */
+    public void markStorageDirty(BlockPos pos) {
+        requireMainThread(level);
+        Running r = runningAt(pos);
+        if (r != null) {
+            r.storage.dirty = true;
+        }
+    }
+
+    /**
+     * A player opens the Terminal at {@code pos}. Empty if it is not part of a running network.
+     * The caller opens the menu and attaches it to the session.
+     */
+    public Optional<TerminalSession> openTerminal(ServerPlayer player, BlockPos pos) {
+        requireMainThread(level);
+        Running r = runningAt(pos);
+        return r == null ? Optional.empty() : Optional.of(r.terminals.open(player, pos));
+    }
+
+    /** Mounted storage units and open terminals of the network at {@code controller} (tests, diagnostics). */
+    public Optional<int[]> storageStats(BlockPos controller) {
+        requireMainThread(level);
+        Running r = running.get(controller);
+        return r == null ? Optional.empty() : Optional.of(new int[] {r.storage.mountedCount(), r.terminals.sessionCount()});
+    }
+
     /** A Controller block was removed: its network's stored energy is lost. */
     public void controllerRemoved(BlockPos pos) {
         requireMainThread(level);
@@ -376,6 +418,7 @@ public final class NetworkManager {
         for (BlockPos pos : t.positions(NodeKind.RACK)) {
             setRackStatus(pos, RackStatus.OFFLINE);
         }
+        StorageMounts.showOffline(level, t);
     }
 
     /** Running networks: Controller and racks follow the published power state. */
@@ -431,7 +474,7 @@ public final class NetworkManager {
     }
 
     /** The running network whose controller is at {@code controller}, if it is online. */
-    public Optional<NetworkHost<NetworkState<ItemKey, BlockPos>>> host(BlockPos controller) {
+    public Optional<NetworkHost<RackNetwork>> host(BlockPos controller) {
         requireMainThread(level);
         Running r = running.get(controller);
         return r == null ? Optional.empty() : Optional.of(r.host);

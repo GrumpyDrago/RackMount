@@ -1,0 +1,6 @@
+{
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "rackmount:item/item_storage_server_t3"
+  }
+}

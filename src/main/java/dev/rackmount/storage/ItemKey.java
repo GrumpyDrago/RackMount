@@ -5,6 +5,10 @@ import com.mojang.serialization.codecs.RecordCodecBuilder;
 import java.util.Objects;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.codec.ByteBufCodecs;
+import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -19,6 +23,12 @@ public final class ItemKey {
             BuiltInRegistries.ITEM.byNameCodec().fieldOf("id").forGetter(ItemKey::item),
             DataComponentPatch.CODEC.optionalFieldOf("components", DataComponentPatch.EMPTY).forGetter(ItemKey::components)
     ).apply(i, ItemKey::new));
+
+    /** For terminal packets. Decoding air fails, which drops the packet's connection. */
+    public static final StreamCodec<RegistryFriendlyByteBuf, ItemKey> STREAM_CODEC = StreamCodec.composite(
+            ByteBufCodecs.holderRegistry(Registries.ITEM), k -> BuiltInRegistries.ITEM.wrapAsHolder(k.item()),
+            DataComponentPatch.STREAM_CODEC, ItemKey::components,
+            (item, components) -> new ItemKey(item.value(), components));
 
     private final Item item;
     private final DataComponentPatch components;

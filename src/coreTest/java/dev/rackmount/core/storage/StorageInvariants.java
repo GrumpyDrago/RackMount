@@ -34,6 +34,7 @@ final class StorageInvariants {
             for (Map.Entry<StorageUnit<K>, Long> e : r.allocations().entrySet()) {
                 assertTrue(e.getValue() > 0, context + ": empty allocation in " + r);
                 assertTrue(network.isMounted(e.getKey().id()), context + ": " + r + " holds an unmounted unit");
+                assertTrue(network.isEnabled(e.getKey().id()), context + ": " + r + " holds a disabled unit");
                 var target = r.kind() == Reservation.Kind.EXTRACT ? expectedOut : expectedIn;
                 target.computeIfAbsent(e.getKey(), u -> new HashMap<>()).merge(r.key(), e.getValue(), Long::sum);
                 sum += e.getValue();
@@ -63,7 +64,7 @@ final class StorageInvariants {
                         + " is not what the open reservations hold");
                 storedTotal += slot.stored;
                 pendingTotal += slot.pendingIn;
-                if (unit.isMounted()) {
+                if (unit.isMounted() && network.isEnabled(unit.id())) {
                     mountedStored.merge(key, slot.stored, Long::sum);
                     mountedReserved.merge(key, slot.reservedOut, Long::sum);
                 }

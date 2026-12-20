@@ -2,6 +2,8 @@ package dev.rackmount.content;
 
 import dev.rackmount.Rackmount;
 import dev.rackmount.content.blockentity.LoadBankRackBlockEntity;
+import dev.rackmount.content.blockentity.StorageRackBlockEntity;
+import dev.rackmount.content.blockentity.TerminalBlockEntity;
 import dev.rackmount.content.blockentity.UpsRackBlockEntity;
 import java.util.function.Supplier;
 import net.minecraft.core.registries.Registries;
@@ -19,6 +21,12 @@ public final class RackmountBlockEntities {
 
     public static final Supplier<BlockEntityType<UpsRackBlockEntity>> UPS_RACK = TYPES.register("ups_rack",
             () -> BlockEntityType.Builder.of(UpsRackBlockEntity::new, RackmountBlocks.UPS_RACK.get()).build(null));
+
+    public static final Supplier<BlockEntityType<StorageRackBlockEntity>> STORAGE_RACK = TYPES.register("storage_rack",
+            () -> BlockEntityType.Builder.of(StorageRackBlockEntity::new, RackmountBlocks.STORAGE_RACK.get()).build(null));
+
+    public static final Supplier<BlockEntityType<TerminalBlockEntity>> TERMINAL = TYPES.register("terminal",
+            () -> BlockEntityType.Builder.of(TerminalBlockEntity::new, RackmountBlocks.TERMINAL.get()).build(null));
 
     private RackmountBlockEntities() {
     }

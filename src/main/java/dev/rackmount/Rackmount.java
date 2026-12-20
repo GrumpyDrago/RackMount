@@ -5,7 +5,10 @@ import dev.rackmount.client.RackmountClient;
 import dev.rackmount.config.RackmountConfig;
 import dev.rackmount.content.RackmountBlockEntities;
 import dev.rackmount.content.RackmountBlocks;
+import dev.rackmount.content.RackmountDataComponents;
 import dev.rackmount.content.RackmountItems;
+import dev.rackmount.content.RackmountMenus;
+import dev.rackmount.packet.RackmountPackets;
 import dev.rackmount.world.ControllerEnergy;
 import dev.rackmount.world.NetworkEvents;
 import net.neoforged.api.distmarker.Dist;
@@ -28,8 +31,11 @@ public final class Rackmount {
         container.registerConfig(ModConfig.Type.SERVER, RackmountConfig.SPEC);
         RackmountBlocks.BLOCKS.register(modBus);
         RackmountBlockEntities.TYPES.register(modBus);
+        RackmountDataComponents.COMPONENTS.register(modBus);
         RackmountItems.ITEMS.register(modBus);
+        RackmountMenus.MENUS.register(modBus);
         modBus.addListener(Rackmount::registerCapabilities);
+        modBus.addListener(RackmountPackets::register);
         RackmountItems.TABS.register(modBus);
         NetworkEvents.register(NeoForge.EVENT_BUS);
         if (FMLEnvironment.dist == Dist.CLIENT) {

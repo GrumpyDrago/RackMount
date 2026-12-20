@@ -2,13 +2,13 @@ package dev.rackmount.gametest;
 
 import dev.rackmount.Rackmount;
 import dev.rackmount.content.RackmountBlocks;
-import dev.rackmount.core.network.NetworkState;
 import dev.rackmount.core.network.NodeColor;
 import dev.rackmount.core.runtime.NetworkHost;
 import dev.rackmount.core.storage.Reservation;
 import dev.rackmount.core.storage.StorageTransaction;
 import dev.rackmount.storage.ItemKey;
 import dev.rackmount.world.NetworkManager;
+import dev.rackmount.world.RackNetwork;
 import dev.rackmount.world.RuntimeService;
 import dev.rackmount.world.StorageRegistry;
 import java.util.ArrayList;
@@ -22,6 +22,8 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import net.minecraft.core.BlockPos;
+import net.neoforged.neoforge.capabilities.Capabilities;
+import net.neoforged.neoforge.energy.IEnergyStorage;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.component.DataComponentPatch;
 import net.minecraft.core.component.DataComponents;
@@ -61,7 +63,24 @@ public final class RuntimeGameTests {
         return NetworkManager.get(h.getLevel());
     }
 
-    private static NetworkHost<NetworkState<ItemKey, BlockPos>> host(GameTestHelper h, int x, int y, int z) {
+    /** Feeds the Controller at {@code controller} every tick, so its network stays online. */
+    static void powerEachTick(GameTestHelper h, BlockPos controller) {
+        h.onEachTick(() -> {
+            if (NetworkManager.get(h.getLevel()).host(h.absolutePos(controller)).isPresent()) {
+                IEnergyStorage e = h.getLevel().getCapability(Capabilities.EnergyStorage.BLOCK, h.absolutePos(controller), null);
+                if (e != null) {
+                    e.receiveEnergy(10_000, false);
+                }
+            }
+        });
+    }
+
+    /** Asserts the network at the controller is running and online. */
+    private static void online(GameTestHelper h, int x, int y, int z) {
+        h.assertTrue(NetworkManager.get(h.getLevel()).power(h.absolutePos(new BlockPos(x, y, z)))
+                .map(p -> p.online()).orElse(false), "network not online yet");
+    }
+    private static NetworkHost<RackNetwork> host(GameTestHelper h, int x, int y, int z) {
         return manager(h).host(h.absolutePos(new BlockPos(x, y, z)))
                 .orElseThrow(() -> new GameTestAssertException("no running network at " + x + "," + y + "," + z));
     }
@@ -96,7 +115,7 @@ public final class RuntimeGameTests {
                 controllers.add(pos);
             }
         }
-        List<NetworkHost<NetworkState<ItemKey, BlockPos>>> hosts = new ArrayList<>();
+        List<NetworkHost<RackNetwork>> hosts = new ArrayList<>();
         CountDownLatch release = new CountDownLatch(1);
         List<CompletableFuture<Integer>> probes = new ArrayList<>();
         List<CompletableFuture<long[]>> stats = new ArrayList<>();
@@ -114,7 +133,7 @@ public final class RuntimeGameTests {
                     // thread that waits on networks stalls for seconds instead of microseconds.
                     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                     service(h).resetMainThreadStats(); // measure the frozen ticks, not the 100-network rebuild
-                    for (NetworkHost<NetworkState<ItemKey, BlockPos>> host : hosts) {
+                    for (NetworkHost<RackNetwork> host : hosts) {
                         service(h).post(host, s -> {
                             try {
                                 release.await(Math.max(0, deadline - System.nanoTime()), TimeUnit.NANOSECONDS);
@@ -143,7 +162,7 @@ public final class RuntimeGameTests {
                 })
                 .thenExecute(() -> {
                     requestTick[0] = h.getLevel().getGameTime();
-                    for (NetworkHost<NetworkState<ItemKey, BlockPos>> host : hosts) {
+                    for (NetworkHost<RackNetwork> host : hosts) {
                         stats.add(service(h).tickStats(host));
                         threads.add(service(h).query(host, s -> host.isOwnerThread()
                                 ? Thread.currentThread().getName() : "WRONG THREAD"));
@@ -208,10 +227,11 @@ public final class RuntimeGameTests {
 
         h.setBlock(1, 1, 1, RackmountBlocks.CONTROLLER.get());
         h.setBlock(2, 1, 1, RackmountBlocks.cable(NodeColor.NONE));
+        powerEachTick(h, new BlockPos(1, 1, 1));
         h.startSequence()
-                .thenWaitUntil(() -> host(h, 1, 1, 1))
+                .thenWaitUntil(() -> online(h, 1, 1, 1))
                 .thenExecute(() -> {
-                    NetworkHost<NetworkState<ItemKey, BlockPos>> host = host(h, 1, 1, 1);
+                    NetworkHost<RackNetwork> host = host(h, 1, 1, 1);
                     h.assertTrue(service(h).mount(host, mounted, 1_000_000_000L, 63, 5), "mount refused");
                     // Change the mounted unit on its network thread, through a transaction.
                     service(h).post(host, s -> {
@@ -273,12 +293,14 @@ public final class RuntimeGameTests {
         registry.setContents(unit, contents);
         h.setBlock(1, 1, 1, RackmountBlocks.CONTROLLER.get());
         h.setBlock(2, 1, 1, RackmountBlocks.cable(NodeColor.NONE));
+        powerEachTick(h, new BlockPos(1, 1, 1));
         @SuppressWarnings("unchecked")
-        NetworkHost<NetworkState<ItemKey, BlockPos>>[] first = new NetworkHost[1];
+        NetworkHost<RackNetwork>[] first = new NetworkHost[1];
         @SuppressWarnings("unchecked")
         CompletableFuture<Long>[] stored = new CompletableFuture[1];
         h.startSequence()
-                .thenWaitUntil(() -> first[0] = host(h, 1, 1, 1))
+                .thenWaitUntil(() -> online(h, 1, 1, 1))
+                .thenExecute(() -> first[0] = host(h, 1, 1, 1))
                 .thenExecute(() -> h.assertTrue(service(h).mount(first[0], unit, 1_000, 63, 5), "mount refused"))
                 .thenExecute(() -> h.setBlock(3, 1, 1, RackmountBlocks.cable(NodeColor.NONE))) // rebuild
                 .thenWaitUntil(() -> h.assertTrue(!manager(h).hasPendingRebuild(), "rebuild pending"))

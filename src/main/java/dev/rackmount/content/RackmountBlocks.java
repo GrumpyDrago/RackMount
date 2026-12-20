@@ -4,6 +4,8 @@ import dev.rackmount.Rackmount;
 import dev.rackmount.content.block.CableBlock;
 import dev.rackmount.content.block.ControllerBlock;
 import dev.rackmount.content.block.LoadBankRackBlock;
+import dev.rackmount.content.block.StorageRackBlock;
+import dev.rackmount.content.block.TerminalBlock;
 import dev.rackmount.content.block.UpsRackBlock;
 import dev.rackmount.content.block.SwitchRackBlock;
 import dev.rackmount.core.network.NodeColor;
@@ -38,6 +40,12 @@ public final class RackmountBlocks {
     /** Creative-only test load (no recipe). */
     public static final DeferredBlock<LoadBankRackBlock> LOAD_BANK_RACK = BLOCKS.registerBlock("load_bank_rack",
             LoadBankRackBlock::new, machine());
+
+    public static final DeferredBlock<StorageRackBlock> STORAGE_RACK = BLOCKS.registerBlock("storage_rack",
+            StorageRackBlock::new, machine());
+
+    public static final DeferredBlock<TerminalBlock> TERMINAL = BLOCKS.registerBlock("terminal",
+            TerminalBlock::new, machine());
 
     /** "cable" (uncolored) and "&lt;dye&gt;_cable" for the 16 colors. */
     public static final Map<NodeColor, DeferredBlock<CableBlock>> CABLES = new EnumMap<>(NodeColor.class);

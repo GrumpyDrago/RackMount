@@ -3,6 +3,7 @@ package dev.rackmount.world;
 import com.mojang.logging.LogUtils;
 import com.mojang.serialization.DataResult;
 import dev.rackmount.storage.ItemKey;
+import dev.rackmount.storage.StorageKind;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -28,9 +29,10 @@ import org.slf4j.Logger;
  * Contents of every storage server, by UUID (DESIGN.md §8.2), saved on the overworld. Main thread
  * only.
  *
- * <p>A unit mounted in a network is "checked out": its live contents belong to that network's
- * thread, and this registry keeps the contents of the last snapshot. A UUID can be checked out by
- * one network at a time, across all levels ("ID conflict").
+ * <p>Each entry has a kind (items or fluids, fixed when it is created). A unit mounted in a network
+ * is "checked out": its live contents belong to that network's thread, and this registry keeps the
+ * contents of the last snapshot. A UUID can be checked out once at a time, across all levels and
+ * networks ("ID conflict"); it is free again only when its contents are checked back in.
  *
  * <p>It also keeps each network's stored energy, by Controller (DESIGN.md §6.2), so storage and
  * energy are written from the same snapshot (§14.2).
@@ -41,17 +43,38 @@ import org.slf4j.Logger;
 public final class StorageRegistry extends SavedData {
 
     public static final String NAME = "rackmount_storage";
-    private static final int FORMAT = 1;
+    /** 1: items only (no "kind"); 2: every unit has a "kind". */
+    private static final int FORMAT = 2;
     private static final Logger LOGGER = LogUtils.getLogger();
 
+    /** Why a check-out was refused, or OK. */
+    public enum Status {
+        OK,
+        /** Another rack (in any network) has it, or it is still being returned. */
+        IN_USE,
+        /** The UUID belongs to the other kind (e.g. an item server's id on a fluid server). */
+        WRONG_KIND
+    }
+
+    /** Result of {@link #checkOut}: the contents handed to the network if {@code status} is OK. */
+    public record CheckOut<K>(Status status, Map<K, Long> contents) {
+    }
+
     private static final class Entry {
-        Map<ItemKey, Long> contents = Map.of();
+        final StorageKind<?> kind;
+        Map<?, Long> contents = Map.of();
         final List<CompoundTag> undecodable = new ArrayList<>();
         /** Network host id that has it mounted, or 0. Not saved: mounts are rebuilt from the world. */
         long checkedOutBy;
+
+        Entry(StorageKind<?> kind) {
+            this.kind = kind;
+        }
     }
 
     private final Map<UUID, Entry> entries = new LinkedHashMap<>();
+    /** Units of a kind this version does not know; written back unchanged. */
+    private final List<CompoundTag> undecodableUnits = new ArrayList<>();
     private final Map<NetworkKey, Long> networkEnergy = new LinkedHashMap<>();
     /** Network entries that could not be read; written back unchanged. */
     private final List<CompoundTag> undecodableNetworks = new ArrayList<>();
@@ -70,9 +93,15 @@ public final class StorageRegistry extends SavedData {
     // ---- queries -------------------------------------------------------------------------------
 
     /** Last known contents (for a mounted unit: as of the last snapshot). */
-    public Map<ItemKey, Long> contents(UUID id) {
+    public Map<?, Long> contents(UUID id) {
         Entry e = entries.get(id);
         return e == null ? Map.of() : e.contents;
+    }
+
+    /** The entry's kind, if it exists. */
+    public Optional<StorageKind<?>> kind(UUID id) {
+        Entry e = entries.get(id);
+        return e == null ? Optional.empty() : Optional.of(e.kind);
     }
 
     public boolean exists(UUID id) {
@@ -96,23 +125,32 @@ public final class StorageRegistry extends SavedData {
     // ---- ownership -----------------------------------------------------------------------------
 
     /**
-     * Hands a unit's contents to network {@code networkId}. Empty if another network has it
-     * mounted (ID conflict). Unknown ids start empty.
+     * Hands a unit's contents to network {@code networkId}. Refused while anyone has it checked out
+     * (also the same network: its live contents are on the network thread until checked in) or if
+     * the id belongs to the other kind. Unknown ids start empty, as {@code kind}.
      */
-    public Optional<Map<ItemKey, Long>> checkOut(UUID id, long networkId) {
-        Entry e = entries.computeIfAbsent(id, k -> new Entry());
-        if (e.checkedOutBy != 0 && e.checkedOutBy != networkId) {
-            return Optional.empty();
+    @SuppressWarnings("unchecked")
+    public <K> CheckOut<K> checkOut(UUID id, StorageKind<K> kind, long networkId) {
+        Entry e = entries.computeIfAbsent(id, k -> new Entry(kind));
+        if (e.kind != kind) {
+            return new CheckOut<>(Status.WRONG_KIND, Map.of());
+        }
+        if (e.checkedOutBy != 0) {
+            return new CheckOut<>(Status.IN_USE, Map.of());
         }
         e.checkedOutBy = networkId;
         setDirty();
-        return Optional.of(e.contents);
+        return new CheckOut<>(Status.OK, (Map<K, Long>) e.contents);
     }
 
     /** A network returned a unit (unmounted, or the network stopped). */
-    public void checkIn(UUID id, long networkId, Map<ItemKey, Long> contents) {
-        Entry e = entries.computeIfAbsent(id, k -> new Entry());
-        if (e.checkedOutBy != networkId) {
+    public void checkIn(UUID id, long networkId, Map<?, Long> contents) {
+        Entry e = entries.get(id);
+        if (e == null) {
+            LOGGER.error("Storage {} returned by network {} but never checked out; keeping it as items", id, networkId);
+            e = new Entry(StorageKind.ITEM);
+            entries.put(id, e);
+        } else if (e.checkedOutBy != networkId) {
             LOGGER.warn("Storage {} returned by network {} but registered to {}", id, networkId, e.checkedOutBy);
         }
         e.contents = Map.copyOf(contents);
@@ -121,7 +159,7 @@ public final class StorageRegistry extends SavedData {
     }
 
     /** Applies a network's save snapshot to the units it has mounted. */
-    public void applySnapshot(long networkId, Map<UUID, Map<ItemKey, Long>> unitContents) {
+    public void applySnapshot(long networkId, Map<UUID, ? extends Map<?, Long>> unitContents) {
         unitContents.forEach((id, contents) -> {
             Entry e = entries.get(id);
             if (e != null && e.checkedOutBy == networkId) {
@@ -131,13 +169,20 @@ public final class StorageRegistry extends SavedData {
         setDirty();
     }
 
-    /** Sets contents of a unit no network has mounted (tests, admin tools). */
+    /** Sets the item contents of a unit no network has mounted (tests, admin tools). */
     public void setContents(UUID id, Map<ItemKey, Long> contents) {
-        Entry e = entries.computeIfAbsent(id, k -> new Entry());
-        if (e.checkedOutBy != 0) {
-            throw new IllegalStateException("storage " + id + " is mounted in network " + e.checkedOutBy);
+        setContents(id, StorageKind.ITEM, contents);
+    }
+
+    /** Sets the contents of a unit no network has mounted, making it of {@code kind}. */
+    public <K> void setContents(UUID id, StorageKind<K> kind, Map<K, Long> contents) {
+        Entry old = entries.get(id);
+        if (old != null && old.checkedOutBy != 0) {
+            throw new IllegalStateException("storage " + id + " is mounted in network " + old.checkedOutBy);
         }
+        Entry e = old != null && old.kind == kind ? old : new Entry(kind);
         e.contents = Map.copyOf(contents);
+        entries.put(id, e);
         setDirty();
     }
 
@@ -180,26 +225,14 @@ public final class StorageRegistry extends SavedData {
         ListTag units = new ListTag();
         for (Map.Entry<UUID, Entry> me : entries.entrySet()) {
             Entry e = me.getValue();
-            ListTag items = new ListTag();
-            for (Map.Entry<ItemKey, Long> item : e.contents.entrySet()) {
-                DataResult<Tag> key = ItemKey.CODEC.encodeStart(ops, item.getKey());
-                if (key.error().isPresent()) {
-                    LOGGER.error("Could not save {} x{} in storage {}: {}", item.getKey(), item.getValue(),
-                            me.getKey(), key.error().get().message());
-                    continue;
-                }
-                CompoundTag entry = new CompoundTag();
-                entry.put("key", key.getOrThrow());
-                entry.putLong("count", item.getValue());
-                items.add(entry);
-            }
-            for (CompoundTag raw : e.undecodable) {
-                items.add(raw.copy());
-            }
             CompoundTag unit = new CompoundTag();
             unit.putUUID("id", me.getKey());
-            unit.put("items", items);
+            unit.putString("kind", e.kind.name());
+            unit.put("items", encode(e, e.kind, ops, me.getKey()));
             units.add(unit);
+        }
+        for (CompoundTag raw : undecodableUnits) {
+            units.add(raw.copy());
         }
         ListTag networks = new ListTag();
         for (Map.Entry<NetworkKey, Long> me : networkEnergy.entrySet()) {
@@ -218,6 +251,27 @@ public final class StorageRegistry extends SavedData {
         return tag;
     }
 
+    @SuppressWarnings("unchecked")
+    private static <K> ListTag encode(Entry e, StorageKind<K> kind, RegistryOps<Tag> ops, UUID id) {
+        ListTag list = new ListTag();
+        for (Map.Entry<K, Long> item : ((Map<K, Long>) e.contents).entrySet()) {
+            DataResult<Tag> key = kind.codec().encodeStart(ops, item.getKey());
+            if (key.error().isPresent()) {
+                LOGGER.error("Could not save {} x{} in storage {}: {}", item.getKey(), item.getValue(), id,
+                        key.error().get().message());
+                continue;
+            }
+            CompoundTag entry = new CompoundTag();
+            entry.put("key", key.getOrThrow());
+            entry.putLong("count", item.getValue());
+            list.add(entry);
+        }
+        for (CompoundTag raw : e.undecodable) {
+            list.add(raw.copy());
+        }
+        return list;
+    }
+
     public static StorageRegistry load(CompoundTag tag, HolderLookup.Provider registries) {
         StorageRegistry registry = new StorageRegistry();
         RegistryOps<Tag> ops = registries.createSerializationContext(NbtOps.INSTANCE);
@@ -225,28 +279,18 @@ public final class StorageRegistry extends SavedData {
         for (int i = 0; i < units.size(); i++) {
             CompoundTag unit = units.getCompound(i);
             if (!unit.hasUUID("id")) {
-                LOGGER.error("Skipping storage entry without id: {}", unit);
+                LOGGER.error("Keeping storage entry without id unchanged: {}", unit);
+                registry.undecodableUnits.add(unit.copy());
+                continue;
+            }
+            StorageKind<?> kind = unit.contains("kind") ? StorageKind.byName(unit.getString("kind")) : StorageKind.ITEM;
+            if (kind == null) {
+                LOGGER.error("Keeping storage {} of unknown kind '{}' unchanged", unit.getUUID("id"), unit.getString("kind"));
+                registry.undecodableUnits.add(unit.copy());
                 continue;
             }
             UUID id = unit.getUUID("id");
-            Entry e = new Entry();
-            Map<ItemKey, Long> contents = new HashMap<>();
-            ListTag items = unit.getList("items", Tag.TAG_COMPOUND);
-            for (int j = 0; j < items.size(); j++) {
-                CompoundTag item = items.getCompound(j);
-                long count = item.getLong("count");
-                DataResult<ItemKey> key = ItemKey.CODEC.parse(ops, item.get("key"));
-                if (key.result().isPresent() && count > 0 && !contents.containsKey(key.result().get())) {
-                    contents.put(key.result().get(), count);
-                } else {
-                    // Keep it exactly as it was; never drop items on load.
-                    e.undecodable.add(item.copy());
-                    LOGGER.warn("Keeping undecodable entry in storage {}: {}", id,
-                            key.error().map(DataResult.Error::message).orElse("count " + count));
-                }
-            }
-            e.contents = Map.copyOf(contents);
-            registry.entries.put(id, e);
+            registry.entries.put(id, decode(kind, unit.getList("items", Tag.TAG_COMPOUND), ops, id));
         }
         ListTag networks = tag.getList("networks", Tag.TAG_COMPOUND);
         for (int i = 0; i < networks.size(); i++) {
@@ -261,5 +305,25 @@ public final class StorageRegistry extends SavedData {
                     BlockPos.of(n.getLong("pos"))), n.getLong("energy"));
         }
         return registry;
+    }
+
+    private static <K> Entry decode(StorageKind<K> kind, ListTag items, RegistryOps<Tag> ops, UUID id) {
+        Entry e = new Entry(kind);
+        Map<K, Long> contents = new HashMap<>();
+        for (int j = 0; j < items.size(); j++) {
+            CompoundTag item = items.getCompound(j);
+            long count = item.getLong("count");
+            DataResult<K> key = kind.codec().parse(ops, item.get("key"));
+            if (key.result().isPresent() && count > 0 && !contents.containsKey(key.result().get())) {
+                contents.put(key.result().get(), count);
+            } else {
+                // Keep it exactly as it was; never drop items on load.
+                e.undecodable.add(item.copy());
+                LOGGER.warn("Keeping undecodable entry in storage {}: {}", id,
+                        key.error().map(DataResult.Error::message).orElse("count " + count));
+            }
+        }
+        e.contents = Map.copyOf(contents);
+        return e;
     }
 }

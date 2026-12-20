@@ -11,12 +11,16 @@ import dev.rackmount.core.runtime.NetworkRuntime;
 import dev.rackmount.core.power.NetworkPower;
 import dev.rackmount.core.power.PowerLink;
 import dev.rackmount.core.storage.StorageUnit;
+import dev.rackmount.storage.FluidKey;
 import dev.rackmount.storage.ItemKey;
+import dev.rackmount.storage.StorageKind;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Queue;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentLinkedQueue;
@@ -24,6 +28,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -39,7 +44,13 @@ import org.slf4j.Logger;
 public final class RuntimeService {
 
     /** A storage unit handed back by a network thread, with its final contents. */
-    private record CheckIn(UUID id, long networkId, Map<ItemKey, Long> contents) {
+    private record CheckIn(UUID id, long networkId, Map<?, Long> contents) {
+    }
+
+    /** Mounts a unit of one kind in a network's state. */
+    @FunctionalInterface
+    private interface MountFn<K> {
+        boolean mount(RackNetwork network, StorageUnit<K> unit, int priority, BlockPos rack);
     }
 
     /** A stopped network's final energy. */
@@ -51,10 +62,12 @@ public final class RuntimeService {
     private static RuntimeService instance;
 
     private final MinecraftServer server;
-    private final NetworkRuntime<NetworkState<ItemKey, BlockPos>> runtime;
+    private final NetworkRuntime<RackNetwork> runtime;
     private final EffectQueue<Consumer<MinecraftServer>> effects = new EffectQueue<>();
     private final Queue<CheckIn> checkIns = new ConcurrentLinkedQueue<>();
     private final Queue<EnergyCheckIn> energyCheckIns = new ConcurrentLinkedQueue<>();
+    /** Transfers whose result has not been applied yet (waited for before the server stops). */
+    private final Set<CompletableFuture<?>> transfers = ConcurrentHashMap.newKeySet();
     /** Which network each running id is, for saving its energy. Main thread only. */
     private final Map<Long, NetworkKey> networkKeys = new HashMap<>();
     private final StorageRegistry registry;
@@ -68,7 +81,7 @@ public final class RuntimeService {
         this.server = server;
         this.runtime = new NetworkRuntime<>(RackmountConfig.NETWORK_THREADS.get(),
                 RackmountConfig.MAX_CATCH_UP_TICKS.get(), "Rackmount-Network",
-                NetworkState::tick,
+                RackNetwork::tick,
                 t -> LOGGER.error("Error in a network task", t));
         this.registry = StorageRegistry.get(server);
         this.registry.setBeforeSave(this::collectSnapshots);
@@ -99,87 +112,139 @@ public final class RuntimeService {
      * Starts a network with the energy it had when it last stopped or was saved (DESIGN.md §6.2).
      * {@code link} carries its Controller energy in and its power snapshots out.
      */
-    NetworkHost<NetworkState<ItemKey, BlockPos>> startNetwork(Topology<BlockPos> topology, long gameTime, NetworkKey key,
+    NetworkHost<RackNetwork> startNetwork(Topology<BlockPos> topology, long gameTime, NetworkKey key,
                                                               NetworkPower.Config<BlockPos> power,
                                                               PowerLink<BlockPos> link) {
         long id = nextNetworkId++;
         networkKeys.put(id, key);
         NetworkPower<BlockPos> pool = new NetworkPower<>(registry.networkEnergy(key), power, link);
-        return runtime.start(id, new NetworkState<>(id, topology, pool), gameTime);
+        return runtime.start(id, new RackNetwork(id, topology, pool), gameTime);
     }
 
-    CompletableFuture<Void> stopNetwork(NetworkHost<NetworkState<ItemKey, BlockPos>> host) {
+    /**
+     * Stops the network after the work already queued for it and returns its storage and energy.
+     * Normally called by {@link NetworkManager}; public so tests can stop a network while its
+     * terminals are still open (requests sent after this fail and give their items back).
+     */
+    public CompletableFuture<Void> stopNetwork(NetworkHost<RackNetwork> host) {
         return runtime.stop(host, this::returnEverything);
     }
 
-    void configurePower(NetworkHost<NetworkState<ItemKey, BlockPos>> host, NetworkPower.Config<BlockPos> config) {
+    void configurePower(NetworkHost<RackNetwork> host, NetworkPower.Config<BlockPos> config) {
         runtime.post(host, s -> s.power().configure(config));
     }
 
-    void removeCapacity(NetworkHost<NetworkState<ItemKey, BlockPos>> host, long amount) {
+    void removeCapacity(NetworkHost<RackNetwork> host, long amount) {
         runtime.post(host, s -> s.power().removeCapacity(amount));
     }
 
-    void updateTopology(NetworkHost<NetworkState<ItemKey, BlockPos>> host, Topology<BlockPos> topology) {
+    void updateTopology(NetworkHost<RackNetwork> host, Topology<BlockPos> topology) {
         runtime.post(host, s -> s.setTopology(topology));
     }
 
-    void tick(NetworkHost<NetworkState<ItemKey, BlockPos>> host, long gameTime) {
+    void tick(NetworkHost<RackNetwork> host, long gameTime) {
         runtime.tick(host, gameTime);
     }
 
     /** Runs {@code command} on the network's thread. */
-    public void post(NetworkHost<NetworkState<ItemKey, BlockPos>> host, Consumer<NetworkState<ItemKey, BlockPos>> command) {
+    public void post(NetworkHost<RackNetwork> host, Consumer<RackNetwork> command) {
         runtime.post(host, command);
     }
 
     /** Runs {@code query} on the network's thread. Do not wait for it on the main thread. */
-    public <T> CompletableFuture<T> query(NetworkHost<NetworkState<ItemKey, BlockPos>> host,
-                                          java.util.function.Function<NetworkState<ItemKey, BlockPos>, T> query) {
+    public <T> CompletableFuture<T> query(NetworkHost<RackNetwork> host,
+                                          Function<RackNetwork, T> query) {
         return runtime.query(host, query);
     }
 
-    public CompletableFuture<long[]> tickStats(NetworkHost<NetworkState<ItemKey, BlockPos>> host) {
+    public CompletableFuture<long[]> tickStats(NetworkHost<RackNetwork> host) {
         return runtime.tickStats(host);
     }
 
     // ---- storage units -------------------------------------------------------------------------
 
+    /** Mounts an item unit without a rack (tests, tools). True if mounted. */
+    public boolean mount(NetworkHost<RackNetwork> host, UUID id, long capacity, int typeLimit, int priority) {
+        return mount(host, id, StorageKind.ITEM, capacity, typeLimit, priority, null) == StorageRegistry.Status.OK;
+    }
+
     /**
-     * Mounts storage unit {@code id} in a network. Returns false if another network has it mounted
-     * (ID conflict, DESIGN.md §8.2).
+     * Mounts storage unit {@code id} in a network, in {@code rack} (null: no rack). Refused, changing
+     * nothing, if the registry will not check it out: another rack holds it, it is still being
+     * returned, or the id is of the other kind (DESIGN.md §8.2).
      */
-    public boolean mount(NetworkHost<NetworkState<ItemKey, BlockPos>> host, UUID id, long capacity, int typeLimit, int priority) {
-        var contents = registry.checkOut(id, host.id());
-        if (contents.isEmpty()) {
-            return false;
+    public StorageRegistry.Status mount(NetworkHost<RackNetwork> host, UUID id, StorageKind<?> kind, long capacity,
+                                        int typeLimit, int priority, BlockPos rack) {
+        if (kind == StorageKind.FLUID) {
+            return mount(host, id, StorageKind.FLUID, capacity, typeLimit, priority, rack, RackNetwork::mountFluids);
         }
-        Map<ItemKey, Long> start = contents.get();
+        return mount(host, id, StorageKind.ITEM, capacity, typeLimit, priority, rack, RackNetwork::mountItems);
+    }
+
+    private <K> StorageRegistry.Status mount(NetworkHost<RackNetwork> host, UUID id, StorageKind<K> kind, long capacity,
+                                             int typeLimit, int priority, BlockPos rack, MountFn<K> mountFn) {
+        StorageRegistry.CheckOut<K> out = registry.checkOut(id, kind, host.id());
+        if (out.status() != StorageRegistry.Status.OK) {
+            return out.status();
+        }
+        Map<K, Long> start = out.contents();
+        BlockPos at = rack == null ? null : rack.immutable();
         runtime.post(host, s -> {
-            StorageUnit<ItemKey> unit = StorageUnit.restore(id, capacity, typeLimit, start);
-            if (!s.items().mount(unit, priority)) {
+            StorageUnit<K> unit = StorageUnit.restore(id, capacity, typeLimit, start);
+            if (!mountFn.mount(s, unit, priority, at)) {
+                // Cannot happen while check-out is exclusive; hand it straight back if it does.
                 checkIns.add(new CheckIn(id, s.id(), start));
             }
         });
-        return true;
+        return StorageRegistry.Status.OK;
     }
 
-    public void unmount(NetworkHost<NetworkState<ItemKey, BlockPos>> host, UUID id) {
-        runtime.post(host, s -> s.items().unmount(id)
-                .ifPresent(u -> checkIns.add(new CheckIn(u.id(), s.id(), u.contents()))));
+    public void unmount(NetworkHost<RackNetwork> host, UUID id) {
+        runtime.post(host, s -> {
+            s.unmountItems(id).ifPresent(u -> checkIns.add(new CheckIn(u.id(), s.id(), u.contents())));
+            s.unmountFluids(id).ifPresent(u -> checkIns.add(new CheckIn(u.id(), s.id(), u.contents())));
+        });
     }
 
+    /** A mounted unit moved to another rack of the same network, or its storage priority changed. */
+    void updateUnit(NetworkHost<RackNetwork> host, UUID id, BlockPos rack, int priority) {
+        BlockPos at = rack.immutable();
+        runtime.post(host, s -> s.updateUnit(id, at, priority));
+    }
+
+    /**
+     * Runs {@code work} on the network's thread and then {@code done} with its result on the main
+     * thread, or {@code failed} if the network stopped first or {@code work} threw. Use it for
+     * anything that moves items between the network and the world: exactly one of the two callbacks
+     * runs, so whatever is in transit always lands somewhere.
+     */
+    public <T> void transfer(NetworkHost<RackNetwork> host, Function<RackNetwork, T> work, Consumer<T> done, Runnable failed) {
+        CompletableFuture<T> result = runtime.query(host, work);
+        transfers.add(result.whenComplete((value, error) -> effects.add(server -> {
+            if (error == null) {
+                done.accept(value);
+            } else {
+                if (!(error instanceof NetworkRuntime.StoppedException)) {
+                    LOGGER.error("Transfer on network {} failed; returning what was in transit", host.id(), error);
+                }
+                failed.run();
+            }
+        })));
+    }
     /** On the network's thread, as it stops: hand back its storage and report its energy. */
-    private void returnEverything(NetworkState<ItemKey, BlockPos> s) {
+    private void returnEverything(RackNetwork s) {
         returnAllUnits(s);
         s.power().collectInbox();
         energyCheckIns.add(new EnergyCheckIn(s.id(), s.power().stored()));
     }
 
     /** On the network's thread: hand every mounted unit back (network stopping). */
-    private void returnAllUnits(NetworkState<ItemKey, BlockPos> s) {
+    private void returnAllUnits(RackNetwork s) {
         for (StorageUnit<ItemKey> unit : s.items().units()) {
-            s.items().unmount(unit.id()).ifPresent(u -> checkIns.add(new CheckIn(u.id(), s.id(), u.contents())));
+            s.unmountItems(unit.id()).ifPresent(u -> checkIns.add(new CheckIn(u.id(), s.id(), u.contents())));
+        }
+        for (StorageUnit<FluidKey> unit : s.fluids().units()) {
+            s.unmountFluids(unit.id()).ifPresent(u -> checkIns.add(new CheckIn(u.id(), s.id(), u.contents())));
         }
     }
 
@@ -218,6 +283,7 @@ public final class RuntimeService {
     /** End of each server tick, after all networks were ticked. */
     void endOfTick(long startNanos) {
         drainCheckIns();
+        transfers.removeIf(CompletableFuture::isDone);
         long budget = TimeUnit.MICROSECONDS.toNanos(RackmountConfig.EFFECT_BUDGET_MICROS.get());
         effects.drain(budget, e -> e.accept(server), System::nanoTime);
         if (registry.anyCheckedOut()) {
@@ -238,23 +304,24 @@ public final class RuntimeService {
             LOGGER.warn("Rackmount storage saved off the main thread; using previous snapshots");
             return;
         }
-        List<NetworkHost<NetworkState<ItemKey, BlockPos>>> hosts = new ArrayList<>();
+        List<NetworkHost<RackNetwork>> hosts = new ArrayList<>();
         for (NetworkManager m : NetworkManager.all()) {
             for (NetworkManager.Running r : m.running()) {
                 hosts.add(r.host);
             }
         }
-        List<CompletableFuture<NetworkState.Snapshot<ItemKey>>> futures = new ArrayList<>();
+        List<CompletableFuture<NetworkState.Snapshot<ItemKey, FluidKey>>> futures = new ArrayList<>();
         for (var host : hosts) {
-            futures.add(runtime.query(host, NetworkState::snapshot));
+            futures.add(runtime.query(host, RackNetwork::snapshot));
         }
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(RackmountConfig.SAVE_TIMEOUT_MILLIS.get());
         int late = 0;
         for (int i = 0; i < futures.size(); i++) {
             try {
                 long left = Math.max(0, deadline - System.nanoTime());
-                NetworkState.Snapshot<ItemKey> snap = futures.get(i).get(left, TimeUnit.NANOSECONDS);
-                registry.applySnapshot(snap.networkId(), snap.unitContents());
+                NetworkState.Snapshot<ItemKey, FluidKey> snap = futures.get(i).get(left, TimeUnit.NANOSECONDS);
+                registry.applySnapshot(snap.networkId(), snap.itemUnits());
+                registry.applySnapshot(snap.networkId(), snap.fluidUnits());
                 NetworkKey key = networkKeys.get(snap.networkId());
                 if (key != null) {
                     registry.setNetworkEnergy(key, snap.energy());
@@ -280,11 +347,32 @@ public final class RuntimeService {
 
     // ---- shutdown ------------------------------------------------------------------------------
 
-    /** Before the final save: apply everything networks already asked of the world. */
+    /**
+     * Before the final save (players are still online): let transfers in progress finish (bounded
+     * by {@code shutdownTimeoutMillis}), then apply everything networks asked of the world, so no
+     * item is left in transit.
+     */
     static void beforeServerStop(MinecraftServer server) {
         if (instance != null && instance.server == server) {
+            instance.awaitTransfers();
             instance.effects.drainAll(e -> e.accept(server));
             instance.drainCheckIns();
+        }
+    }
+
+    private void awaitTransfers() {
+        CompletableFuture<?>[] pending = transfers.toArray(new CompletableFuture<?>[0]);
+        if (pending.length == 0) {
+            return;
+        }
+        try {
+            CompletableFuture.allOf(pending).get(RackmountConfig.SHUTDOWN_TIMEOUT_MILLIS.get(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            LOGGER.warn("{} Rackmount transfers did not finish before the server stopped", pending.length);
+        } catch (ExecutionException e) {
+            // each transfer already handles its own failure
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 

@@ -2,6 +2,7 @@ package dev.rackmount.client;
 
 import dev.rackmount.content.RackmountBlocks;
 import dev.rackmount.content.RackmountItems;
+import dev.rackmount.content.RackmountMenus;
 import dev.rackmount.content.block.CableBlock;
 import dev.rackmount.core.network.NodeColor;
 import net.minecraft.world.item.BlockItem;
@@ -9,6 +10,7 @@ import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.level.block.Block;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
 
 /** Client-only setup. Loaded only on the physical client. */
 public final class RackmountClient {
@@ -22,6 +24,12 @@ public final class RackmountClient {
     public static void register(IEventBus modBus) {
         modBus.addListener(RackmountClient::onBlockColors);
         modBus.addListener(RackmountClient::onItemColors);
+        modBus.addListener(RackmountClient::onMenuScreens);
+    }
+
+    private static void onMenuScreens(RegisterMenuScreensEvent event) {
+        event.register(RackmountMenus.STORAGE_RACK.get(), StorageRackScreen::new);
+        event.register(RackmountMenus.TERMINAL.get(), TerminalScreen::new);
     }
 
     static int tint(NodeColor color) {

@@ -8,12 +8,12 @@ import dev.rackmount.content.block.ControllerBlock;
 import dev.rackmount.content.block.ControllerStatus;
 import dev.rackmount.content.block.RackStatus;
 import dev.rackmount.content.blockentity.LoadBankRackBlockEntity;
-import dev.rackmount.core.network.NetworkState;
 import dev.rackmount.core.power.PowerSnapshot;
 import dev.rackmount.core.runtime.NetworkHost;
 import dev.rackmount.storage.ItemKey;
 import dev.rackmount.world.NetworkKey;
 import dev.rackmount.world.NetworkManager;
+import dev.rackmount.world.RackNetwork;
 import dev.rackmount.world.RuntimeService;
 import dev.rackmount.world.StorageRegistry;
 import java.util.Map;
@@ -77,7 +77,7 @@ public final class PowerGameTests {
                 .orElseThrow(() -> new GameTestAssertException("network not running"));
     }
 
-    private static NetworkHost<NetworkState<ItemKey, BlockPos>> host(GameTestHelper h) {
+    private static NetworkHost<RackNetwork> host(GameTestHelper h) {
         return manager(h).host(h.absolutePos(CONTROLLER))
                 .orElseThrow(() -> new GameTestAssertException("network not running"));
     }
@@ -238,8 +238,11 @@ public final class PowerGameTests {
                     if (s.accessibleItems().isPresent()) {
                         return "storage still accessible without power";
                     }
-                    if (s.items().stored(stone) != 5_000 || s.items().stored(diamonds) != 64) {
-                        return "items changed: " + s.items().stored(stone) + " stone, " + s.items().stored(diamonds) + " diamonds";
+                    // Unpowered units are disabled (invisible), so look at the units themselves.
+                    long stoneLeft = s.items().units().stream().mapToLong(u -> u.stored(stone)).sum();
+                    long diamondsLeft = s.items().units().stream().mapToLong(u -> u.stored(diamonds)).sum();
+                    if (stoneLeft != 5_000 || diamondsLeft != 64) {
+                        return "items changed: " + stoneLeft + " stone, " + diamondsLeft + " diamonds";
                     }
                     return "ok";
                 }))

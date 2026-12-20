@@ -4,6 +4,10 @@ import dev.rackmount.Rackmount;
 import dev.rackmount.content.block.CableBlock;
 import dev.rackmount.content.item.BatteryModuleItem;
 import dev.rackmount.content.item.NetworkToolItem;
+import dev.rackmount.content.item.StorageServerItem;
+import dev.rackmount.storage.StorageKind;
+import java.util.ArrayList;
+import java.util.List;
 import dev.rackmount.core.network.NodeColor;
 import java.util.EnumMap;
 import java.util.Map;
@@ -37,7 +41,21 @@ public final class RackmountItems {
             p -> new BatteryModuleItem(3, p), new Item.Properties().stacksTo(16));
     public static final DeferredItem<NetworkToolItem> NETWORK_TOOL = ITEMS.registerItem("network_tool",
             NetworkToolItem::new, new Item.Properties().stacksTo(1));
+    public static final DeferredItem<BlockItem> STORAGE_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.STORAGE_RACK);
+    public static final DeferredItem<BlockItem> TERMINAL = ITEMS.registerSimpleBlockItem(RackmountBlocks.TERMINAL);
+    /** Item Storage Server T1-T4, then Fluid Storage Server T1-T4. */
+    public static final List<DeferredItem<StorageServerItem>> STORAGE_SERVERS = new ArrayList<>();
     public static final Map<NodeColor, DeferredItem<BlockItem>> CABLES = new EnumMap<>(NodeColor.class);
+
+    static {
+        for (StorageKind<?> kind : List.of(StorageKind.ITEM, StorageKind.FLUID)) {
+            for (int tier = 1; tier <= 4; tier++) {
+                int t = tier;
+                STORAGE_SERVERS.add(ITEMS.registerItem(kind.name() + "_storage_server_t" + tier,
+                        p -> new StorageServerItem(kind, t, p), new Item.Properties().stacksTo(1)));
+            }
+        }
+    }
 
     static {
         for (Map.Entry<NodeColor, DeferredBlock<CableBlock>> e : RackmountBlocks.CABLES.entrySet()) {
@@ -58,6 +76,9 @@ public final class RackmountItems {
                         output.accept(BATTERY_MODULE_T3.get());
                         output.accept(NETWORK_TOOL.get());
                         output.accept(LOAD_BANK_RACK.get());
+                        output.accept(STORAGE_RACK.get());
+                        output.accept(TERMINAL.get());
+                        STORAGE_SERVERS.forEach(item -> output.accept(item.get()));
                         CABLES.values().forEach(item -> output.accept(item.get()));
                     })
                     .build());

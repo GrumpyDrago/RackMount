@@ -22,6 +22,8 @@ public final class RackmountConfig {
     public static final ModConfigSpec.IntValue PORTS_PER_SWITCH;
     public static final ModConfigSpec.IntValue MAX_SWITCH_RACKS;
     public static final ModConfigSpec.IntValue LOAD_BANK_PORTS;
+    public static final ModConfigSpec.IntValue STORAGE_RACK_PORTS;
+    public static final ModConfigSpec.IntValue TERMINAL_PORTS;
 
     public static final ModConfigSpec.LongValue CONTROLLER_BUFFER;
     public static final ModConfigSpec.LongValue CONTROLLER_IDLE;
@@ -32,6 +34,16 @@ public final class RackmountConfig {
     public static final ModConfigSpec.LongValue BATTERY_T3;
     public static final ModConfigSpec.IntValue UPS_MODULE_SLOTS;
     public static final ModConfigSpec.IntValue RESTART_DELAY_TICKS;
+    public static final ModConfigSpec.LongValue STORAGE_RACK_IDLE;
+    public static final ModConfigSpec.LongValue TERMINAL_IDLE;
+
+    public static final ModConfigSpec.LongValue[] ITEM_STORAGE_CAPACITY = new ModConfigSpec.LongValue[4];
+    public static final ModConfigSpec.LongValue[] ITEM_STORAGE_IDLE = new ModConfigSpec.LongValue[4];
+    public static final ModConfigSpec.LongValue[] FLUID_STORAGE_BUCKETS = new ModConfigSpec.LongValue[4];
+    public static final ModConfigSpec.LongValue[] FLUID_STORAGE_IDLE = new ModConfigSpec.LongValue[4];
+    public static final ModConfigSpec.IntValue ITEM_TYPE_LIMIT;
+    public static final ModConfigSpec.IntValue FLUID_TYPE_LIMIT;
+    public static final ModConfigSpec.IntValue TERMINAL_SYNC_TICKS;
 
     static {
         ModConfigSpec.Builder b = new ModConfigSpec.Builder();
@@ -79,6 +91,12 @@ public final class RackmountConfig {
         LOAD_BANK_PORTS = b
                 .comment("Ports a Load Bank Rack uses.")
                 .defineInRange("loadBankRackPorts", 1, 0, 1_000);
+        STORAGE_RACK_PORTS = b
+                .comment("Ports a Storage Rack uses.")
+                .defineInRange("storageRackPorts", 1, 0, 1_000);
+        TERMINAL_PORTS = b
+                .comment("Ports a Terminal uses.")
+                .defineInRange("terminalPorts", 1, 0, 1_000);
         b.pop();
 
         b.comment("Power in FE (DESIGN.md section 6). Draws are per tick.").push("power");
@@ -103,6 +121,39 @@ public final class RackmountConfig {
         RESTART_DELAY_TICKS = b
                 .comment("Ticks a rack shut down for lack of power waits before it may restart.")
                 .defineInRange("restartDelayTicks", 20, 0, 12_000);
+        STORAGE_RACK_IDLE = b
+                .comment("Draw of a Storage Rack itself; each installed Storage Server adds its own draw.")
+                .defineInRange("storageRackIdle", 4L, 0L, 1_000_000L);
+        TERMINAL_IDLE = b
+                .comment("Draw of a Terminal.")
+                .defineInRange("terminalIdle", 4L, 0L, 1_000_000L);
+        b.pop();
+
+        b.comment("Storage Servers (DESIGN.md section 8). Lowering a capacity never deletes contents:",
+                "a server over its limits takes no new items until it is back within them.").push("storage");
+        long[] itemCapacity = {16_000L, 64_000L, 256_000L, 1_000_000L};
+        long[] fluidBuckets = {64L, 256L, 1_024L, 4_096L};
+        long[] idle = {2L, 4L, 8L, 16L};
+        for (int i = 0; i < 4; i++) {
+            int tier = i + 1;
+            ITEM_STORAGE_CAPACITY[i] = b.comment("Items an Item Storage Server T" + tier + " holds.")
+                    .defineInRange("itemStorageT" + tier, itemCapacity[i], 0L, Long.MAX_VALUE / 4);
+            ITEM_STORAGE_IDLE[i] = b.comment("Draw of an Item Storage Server T" + tier + " in a Storage Rack.")
+                    .defineInRange("itemStorageIdleT" + tier, idle[i], 0L, 1_000_000L);
+            FLUID_STORAGE_BUCKETS[i] = b.comment("Buckets (1,000 mB each) a Fluid Storage Server T" + tier + " holds.")
+                    .defineInRange("fluidStorageBucketsT" + tier, fluidBuckets[i], 0L, Long.MAX_VALUE / 4_000);
+            FLUID_STORAGE_IDLE[i] = b.comment("Draw of a Fluid Storage Server T" + tier + " in a Storage Rack.")
+                    .defineInRange("fluidStorageIdleT" + tier, idle[i], 0L, 1_000_000L);
+        }
+        ITEM_TYPE_LIMIT = b
+                .comment("Different items one Item Storage Server holds.")
+                .defineInRange("itemTypeLimit", 63, 1, 100_000);
+        FLUID_TYPE_LIMIT = b
+                .comment("Different fluids one Fluid Storage Server holds.")
+                .defineInRange("fluidTypeLimit", 63, 1, 100_000);
+        TERMINAL_SYNC_TICKS = b
+                .comment("Ticks between Terminal updates (5 = 4 times a second).")
+                .defineInRange("terminalSyncTicks", 5, 1, 200);
         b.pop();
 
         SPEC = b.build();
