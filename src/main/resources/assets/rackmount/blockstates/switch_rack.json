@@ -1,0 +1,19 @@
+{
+  "variants": {
+    "facing=north": {
+      "model": "rackmount:block/switch_rack"
+    },
+    "facing=east": {
+      "model": "rackmount:block/switch_rack",
+      "y": 90
+    },
+    "facing=south": {
+      "model": "rackmount:block/switch_rack",
+      "y": 180
+    },
+    "facing=west": {
+      "model": "rackmount:block/switch_rack",
+      "y": 270
+    }
+  }
+}

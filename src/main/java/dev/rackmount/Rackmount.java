@@ -1,9 +1,18 @@
 package dev.rackmount;
 
 import com.mojang.logging.LogUtils;
+import dev.rackmount.client.RackmountClient;
+import dev.rackmount.config.RackmountConfig;
+import dev.rackmount.content.RackmountBlocks;
+import dev.rackmount.content.RackmountItems;
+import dev.rackmount.world.NetworkEvents;
+import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
+import net.neoforged.fml.config.ModConfig;
+import net.neoforged.fml.loading.FMLEnvironment;
+import net.neoforged.neoforge.common.NeoForge;
 import org.slf4j.Logger;
 
 @Mod(Rackmount.MOD_ID)
@@ -12,6 +21,14 @@ public final class Rackmount {
     private static final Logger LOGGER = LogUtils.getLogger();
 
     public Rackmount(IEventBus modBus, ModContainer container) {
+        container.registerConfig(ModConfig.Type.SERVER, RackmountConfig.SPEC);
+        RackmountBlocks.BLOCKS.register(modBus);
+        RackmountItems.ITEMS.register(modBus);
+        RackmountItems.TABS.register(modBus);
+        NetworkEvents.register(NeoForge.EVENT_BUS);
+        if (FMLEnvironment.dist == Dist.CLIENT) {
+            RackmountClient.register(modBus);
+        }
         LOGGER.info("Rackmount loaded");
     }
 }

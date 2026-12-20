@@ -1,0 +1,46 @@
+package dev.rackmount.client;
+
+import dev.rackmount.content.RackmountBlocks;
+import dev.rackmount.content.RackmountItems;
+import dev.rackmount.content.block.CableBlock;
+import dev.rackmount.core.network.NodeColor;
+import net.minecraft.world.item.BlockItem;
+import net.minecraft.world.item.DyeColor;
+import net.minecraft.world.level.block.Block;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
+
+/** Client-only setup. Loaded only on the physical client. */
+public final class RackmountClient {
+
+    /** Tint for uncolored cable models: none (the texture's own grey). */
+    private static final int NO_TINT = 0xFFFFFFFF;
+
+    private RackmountClient() {
+    }
+
+    public static void register(IEventBus modBus) {
+        modBus.addListener(RackmountClient::onBlockColors);
+        modBus.addListener(RackmountClient::onItemColors);
+    }
+
+    static int tint(NodeColor color) {
+        if (color == NodeColor.NONE) {
+            return NO_TINT;
+        }
+        return 0xFF000000 | DyeColor.byId(color.ordinal() - 1).getTextureDiffuseColor();
+    }
+
+    private static void onBlockColors(RegisterColorHandlersEvent.Block event) {
+        Block[] cables = RackmountBlocks.cables().stream().map(d -> (Block) d.get()).toArray(Block[]::new);
+        event.register((state, level, pos, tintIndex) ->
+                tintIndex == 0 && state.getBlock() instanceof CableBlock cable ? tint(cable.color()) : NO_TINT, cables);
+    }
+
+    private static void onItemColors(RegisterColorHandlersEvent.Item event) {
+        BlockItem[] items = RackmountItems.CABLES.values().stream().map(d -> d.get()).toArray(BlockItem[]::new);
+        event.register((stack, tintIndex) ->
+                tintIndex == 0 && stack.getItem() instanceof BlockItem item && item.getBlock() instanceof CableBlock cable
+                        ? tint(cable.color()) : NO_TINT, items);
+    }
+}

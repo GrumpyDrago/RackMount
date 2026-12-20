@@ -99,9 +99,12 @@ A digital storage, processing and autocrafting mod built around **server racks**
 - A network is the connected component of cables + network blocks that contains **exactly one** Controller.
   - **0 controllers:** blocks are inert (no power, no function).
   - **2+ controllers:** whole network enters **Conflict** state; nothing operates until resolved. No merging.
-- Colored cables connect to the same color and to uncolored cable/blocks. Different colors never connect, so separate networks can run side by side.
+- Colored cables connect to the same color and to uncolored cable/blocks. Different colors never connect, so separate networks can run side by side. Note that an uncolored cable between a red and a blue cable joins them into one network (each touches uncolored).
 - **Rebuilds** happen only on: block placed, block removed, chunk load, chunk unload, cable color change.
-  - Rebuild requests are **debounced** (default 2 ticks) and coalesced; placing 20 cables triggers one rebuild.
+  - Rebuild requests are **debounced** (default 2 ticks) and coalesced; placing 20 cables triggers one rebuild. Continuous changes cannot postpone a rebuild beyond `rebuildMaxDelayTicks` (default 20) after the first change.
+  - A rebuild drops every network touching a changed block or its neighbours and flood-fills again, once per connected component. If a component exceeds `maxNetworkBlocks`, all of it is **Too large** (the unreached rest never forms a small working network).
+  - Chunk load/unload events are queued and handled on the next server tick (they may fire off the main thread).
+  - Until Phase 3 adds network threads, topology state is owned by the main thread (`world/NetworkManager`).
   - Graph traversal (flood fill) runs on the **main thread** (it reads the world) but must be bounded (config `maxNetworkBlocks`, default 32,768; cables count toward it). The resulting immutable topology is handed to the network thread.
 - A rack in an **unloaded chunk** is treated as absent. If the Controller's chunk unloads, the whole network pauses (state preserved, not lost).
 
@@ -111,7 +114,8 @@ A digital storage, processing and autocrafting mod built around **server racks**
 
 - Controller provides **base ports**. Each Switch Rack adds **ports per switch**, up to **max switches**.
 - Each rack consumes the port cost in §3.1.
-- If used ports exceed capacity (e.g. a Switch Rack is broken), racks are disabled in **reverse priority order** (lowest priority first; ties → most recently added first) until within capacity. Disabled racks show a clear "No port" status.
+- If used ports exceed capacity (e.g. a Switch Rack is broken), racks are disabled in **reverse priority order** (lowest priority first; ties → most recently added first) until within capacity. Disabled racks show a clear "No port" status. The order is strict: once a rack does not fit, every less important rack is disabled too, even a cheaper one that would fit.
+- Switch Racks beyond the maximum add no ports (the Controller reports how many are ignored).
 - Cables never limit capacity. There is no per-cable channel routing.
 
 ---
@@ -297,6 +301,7 @@ Storage Racks have priority; inserts go to highest-priority server that accepts 
 | Interface export interval | 10 ticks, backoff to 100 when idle |
 | Terminal sync rate | 4 Hz |
 | Max network blocks | 32,768 (includes cables) |
+| Rebuild debounce / max delay | 2 / 20 ticks |
 | Max catch-up ticks | 20 |
 
 Pack makers also get: server-type allow/deny list, global energy multiplier, global speed multiplier.
@@ -455,6 +460,13 @@ Read docs/DESIGN.md before making changes. It is the source of truth.
 | 2026-12-19 | `core` is an isolated Gradle source set rather than a subproject: simpler with ModDevGradle (one mod, one jar) while still keeping Minecraft off its classpath. |
 | 2026-12-19 | Storage transactions (§8.3): inserts reserve space and a type slot; partial commit per reservation; reservations pinned to units and shrink on unmount; insert ties prefer servers already holding the key. |
 | 2026-12-19 | Property-based dupe tests use a seeded random harness in JUnit (1,000 seeds × 400 steps) instead of a library: jqwik targets JUnit 5 and is unverified with JUnit 6. Failures report their seed for exact replay. |
+| 2026-12-19 | Phase 2 includes the Switch Rack (pure port provider) so port capacity is testable; port-consuming racks arrive in later phases. |
+| 2026-12-19 | Cables: one block per color (17 blocks), recolored with a dye, which replaces the block and triggers a rebuild. Connection properties are visual only. |
+| 2026-12-19 | Port disabling is strictly by importance (§5): a cheaper, less important rack never takes a port while a more important one is disabled. |
+| 2026-12-19 | Topology logic (flood fill, batch rebuild, ports, debounce) lives in `core/network` and is unit-tested; `world/NetworkManager` only adapts it to the world. Rebuilds have a max delay (`rebuildMaxDelayTicks`). |
+| 2026-12-19 | Rule 8 scope: block hardness, sounds and shapes are registration-time constants in code (they cannot come from config, which loads later); all gameplay balance numbers stay in config/datapacks. |
+| 2026-12-19 | Static assets/data (models, blockstates, textures, loot tables, tags, lang, GameTest structure) are generated by `tools/gen_assets.py` and committed. Textures are placeholders. No crafting recipes yet (creative tab only) until progression (§13) is balanced. |
+| 2026-12-19 | GameTests run in CI via `gradlew runGameTestServer`. |
 
 ---
 
