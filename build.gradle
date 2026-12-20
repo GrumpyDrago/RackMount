@@ -1,0 +1,139 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.151'
+    id 'idea'
+}
+
+version = mod_version
+group = mod_group_id
+
+base {
+    archivesName = mod_id
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+// ---------------------------------------------------------------------------
+// Source sets
+//
+//   core      Pure Java (DESIGN.md §14.1, CLAUDE.md rule 3). Minecraft and NeoForge
+//             are NOT on its classpath, so any such import fails to compile.
+//   coreTest  JUnit tests for core. Also has no Minecraft on its classpath.
+//   main      The NeoForge mod. Sees core.
+// ---------------------------------------------------------------------------
+sourceSets {
+    core
+    coreTest {
+        compileClasspath += sourceSets.core.output
+        runtimeClasspath += sourceSets.core.output
+    }
+    main {
+        resources {
+            srcDir('src/generated/resources')
+            exclude('**/*.bbmodel')
+            exclude('src/generated/**/.cache')
+        }
+    }
+}
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation sourceSets.core.output
+
+    coreTestImplementation platform("org.junit:junit-bom:${junit_version}")
+    coreTestImplementation 'org.junit.jupiter:junit-jupiter'
+    coreTestRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+neoForge {
+    version = project.neo_version
+
+    parchment {
+        mappingsVersion = project.parchment_mappings_version
+        minecraftVersion = project.parchment_minecraft_version
+    }
+
+    runs {
+        client {
+            client()
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+        server {
+            server()
+            programArgument '--nogui'
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+        // Runs all registered GameTests, then exits. Used from Phase 2 on (DESIGN.md §16.2).
+        gameTestServer {
+            type = 'gameTestServer'
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+        data {
+            data()
+            programArguments.addAll '--mod', project.mod_id, '--all',
+                    '--output', file('src/generated/resources/').getAbsolutePath(),
+                    '--existing', file('src/main/resources/').getAbsolutePath()
+        }
+        configureEach {
+            systemProperty 'forge.logging.markers', 'REGISTRIES'
+            logLevel = org.slf4j.event.Level.DEBUG
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+            sourceSet(sourceSets.core)
+        }
+    }
+}
+
+// Ship core's classes inside the mod jar.
+tasks.named('jar', Jar) {
+    from sourceSets.core.output
+}
+
+def coreTest = tasks.register('coreTest', Test) {
+    description = 'Runs the pure-Java unit tests for core.'
+    group = 'verification'
+    testClassesDirs = sourceSets.coreTest.output.classesDirs
+    classpath = sourceSets.coreTest.runtimeClasspath
+    useJUnitPlatform()
+}
+tasks.named('check') {
+    dependsOn coreTest
+}
+
+// Expand gradle.properties values into neoforge.mods.toml.
+var generateModMetadata = tasks.register('generateModMetadata', ProcessResources) {
+    var replaceProperties = [
+            minecraft_version      : minecraft_version,
+            minecraft_version_range: minecraft_version_range,
+            neo_version            : neo_version,
+            loader_version_range   : loader_version_range,
+            mod_id                 : mod_id,
+            mod_name               : mod_name,
+            mod_license            : mod_license,
+            mod_version            : mod_version,
+    ]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from 'src/main/templates'
+    into 'build/generated/sources/modMetadata'
+}
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+}
+
+idea {
+    module {
+        downloadSources = true
+        downloadJavadoc = true
+    }
+}

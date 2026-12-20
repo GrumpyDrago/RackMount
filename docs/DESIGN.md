@@ -1,0 +1,457 @@
+# Rackmount — Design Document
+
+> **Name:** Rackmount (mod id `rackmount`).
+> **Target:** Minecraft 1.21.1 · NeoForge 21.1.x · Java 21
+> **Status:** Pre-implementation. This document is the source of truth; code follows it.
+
+---
+
+## 0. How to use this document (for humans and Claude Code)
+
+- Keep this file at `docs/DESIGN.md` in the repo.
+- Add a `CLAUDE.md` at the repo root containing at least the block in **§17**, so every Claude Code session reads the hard rules first.
+- Work **one phase at a time** (§15). Each phase has acceptance criteria; a phase is done only when they pass.
+- When a decision changes, update this file in the same change and add a line to the **Decision Log** (§18). Code and doc must never disagree.
+- Anything marked **[VERIFY]** is an assumption about NeoForge or Mekanism APIs that must be checked against the actual version in `build.gradle` before relying on it.
+- Numbers in §11 are **starting defaults**, all configurable. Balance is tuned by playtesting, not by editing code.
+
+---
+
+## 1. Vision
+
+A digital storage, processing and autocrafting mod built around **server racks**. Instead of placing real machines and wiring them with import/export buses, players craft a real machine (e.g. a Mekanism Crusher) into a **Machine Server**, install it in a **rack**, and the network runs that machine's recipes *virtually*.
+
+**Goals**
+
+1. **Performance first.** No per-block ticking for racks or cables. Network logic runs on a dedicated network thread; the main thread only does world I/O.
+2. **Readable logistics.** One cable carrying data and power. Capacity is network-wide (ports), not per-cable routing.
+3. **Full autocrafting** comparable in scope to AE2 / Refined Storage.
+4. **Mod-agnostic.** Works with vanilla only. Other mods' machines appear only when that mod is installed, and are never required.
+5. **Data-driven.** Machine Server types are defined in datapack JSON so modpack makers can add or rebalance them without code.
+
+**Non-goals (explicitly out of scope)**
+
+- Create support (kinetic / rotational machines).
+- Standalone (non-networked) racks. Without a network, players use the real machines.
+- Generators, mob farms, or any server that interacts with the world (miners, planters, placers).
+- Block-break protection. Use a claims mod; Security (§10) controls *network access* only.
+- Running networks in unloaded chunks / offline catch-up (v1).
+
+---
+
+## 2. Glossary
+
+| Term | Meaning |
+|---|---|
+| **Network** | All blocks connected by cable to exactly one Controller. |
+| **Controller** | The block that defines a network and is its only power input. One per network. |
+| **Rack** | Any network block that holds servers or provides a network function. |
+| **Server** | An item installed in a rack (Machine Server, Storage Server, Pattern, Compute module, Access Card). |
+| **Machine Rack** | Holds exactly **one** Machine Server. |
+| **Storage Rack** | Holds **multiple** Storage Servers (drive-bay style). |
+| **Port** | Unit of network capacity. Most racks consume ports. |
+| **Switch Rack** | Adds ports to the network. Hard-capped per network. |
+| **UPS Rack** | Stores energy for the network pool. |
+| **Group** | A named set of Machine Racks working together (Parallel or Chain). |
+| **Network thread** | The worker thread that owns a network's state. |
+| **World bridge** | The main-thread code that performs all world/capability access on behalf of networks. |
+
+---
+
+## 3. Block & item catalog
+
+### 3.1 Blocks
+
+| Block | Ports | Holds | Function |
+|---|---|---|---|
+| Controller | — (provides base ports) | — | Defines network; sole power input; error state if a second controller connects. |
+| Network Cable | — | — | Carries data + power. Never ticks. Colored variants (16) only connect to same color or uncolored. |
+| Switch Rack | 0 | — | +N ports. Max count per network (hard cap). |
+| UPS Rack | 0 | Battery modules | Adds energy buffer; priority shutdown behavior (§6.4). |
+| Machine Rack | 1 | 1 Machine Server | Runs one machine type virtually. |
+| Storage Rack | 1 | up to 8 Storage Servers | Item / fluid / chemical storage. |
+| Pattern Rack | 1 | up to 9 Patterns | Makes patterns available for autocrafting. |
+| Compute Rack | 2 | Memory + Co-processor modules | Runs crafting jobs. |
+| Interface Rack | 1 | — | Item/fluid exchange with adjacent external inventories (§9). |
+| Security Rack | 0 | up to 18 Access Cards | Access control (§10). Max one per network. |
+| Terminal | 1 | — | Player access to storage + crafting requests. |
+| Pattern Terminal | 1 | — | Terminal + pattern encoding. |
+
+### 3.2 Items
+
+| Item | Notes |
+|---|---|
+| Machine Server | **One item** with a `server_type` data component (§7). Not one item per machine. |
+| Item Storage Server T1–T4 | Contents stored in world save data, referenced by ID (§8.2). |
+| Fluid Storage Server T1–T4 | Same, in mB. |
+| Chemical Storage Server T1–T4 | Usable only when Mekanism is installed (§12). |
+| Blank Pattern / Encoded Pattern | Crafting or processing pattern (§9). |
+| Memory Module T1–T3 | Compute Rack: max items in flight per job. |
+| Co-processor T1–T3 | Compute Rack: number of parallel jobs. |
+| Battery Module T1–T3 | UPS Rack energy buffer. |
+| Blank / Bound Access Card | Bound to one player UUID with permission flags (§10). |
+| Wireless Terminal | Range-limited; requires an Access Point upgrade or a later wireless block [decide in Phase 8]. |
+
+---
+
+## 4. Network topology
+
+- A network is the connected component of cables + network blocks that contains **exactly one** Controller.
+  - **0 controllers:** blocks are inert (no power, no function).
+  - **2+ controllers:** whole network enters **Conflict** state; nothing operates until resolved. No merging.
+- Colored cables connect to the same color and to uncolored cable/blocks. Different colors never connect, so separate networks can run side by side.
+- **Rebuilds** happen only on: block placed, block removed, chunk load, chunk unload, cable color change.
+  - Rebuild requests are **debounced** (default 2 ticks) and coalesced; placing 20 cables triggers one rebuild.
+  - Graph traversal (flood fill) runs on the **main thread** (it reads the world) but must be bounded (config `maxNetworkBlocks`, default 32,768; cables count toward it). The resulting immutable topology is handed to the network thread.
+- A rack in an **unloaded chunk** is treated as absent. If the Controller's chunk unloads, the whole network pauses (state preserved, not lost).
+
+---
+
+## 5. Capacity: ports
+
+- Controller provides **base ports**. Each Switch Rack adds **ports per switch**, up to **max switches**.
+- Each rack consumes the port cost in §3.1.
+- If used ports exceed capacity (e.g. a Switch Rack is broken), racks are disabled in **reverse priority order** (lowest priority first; ties → most recently added first) until within capacity. Disabled racks show a clear "No port" status.
+- Cables never limit capacity. There is no per-cable channel routing.
+
+---
+
+## 6. Power
+
+### 6.1 Units
+- The network uses **FE** internally (NeoForge `Capabilities.EnergyStorage.BLOCK`).
+- Mekanism machines accept FE; any Joule figures from Mekanism must be converted via the Mekanism config ratio **[VERIFY]** (commonly 2.5 J = 1 FE).
+
+### 6.2 Network energy pool
+- One pool per network. The **Controller is the only input**. Nothing else on the network accepts external energy.
+- Energy is **not** moved cable-to-cable. Racks draw from the pool directly in network-thread accounting.
+- Capacity = Controller internal buffer + sum of UPS battery modules.
+
+### 6.3 Draw
+- **Idle draw:** every powered network block, every tick, always.
+- **Active draw:** Machine Racks while processing (per server type JSON), Compute Racks while jobs run.
+- **Group overhead:** each Machine Rack beyond the first in a group adds a small idle cost (§11).
+- **Sleep mode:** a Machine Rack idle for `sleepAfterTicks` drops to `sleepIdleFraction` of idle draw, and takes `wakeTicks` to resume. Toggle per rack: *Always Ready* / *Auto Sleep*.
+
+### 6.4 Shortage behavior
+- If the pool can't cover this tick's draw, racks shut down by **priority** (each rack has priority 0–9, default 5; lowest first).
+- **Critical** toggle (per rack, in the rack's settings, separate from priority): critical racks stay up as long as any energy remains; all non-critical racks shut down first, then critical racks by priority. The Controller is always critical. Default **on** for Storage Racks, Security Rack and Terminals; **off** for everything else.
+- **Losing power never deletes items.** Storage becomes inaccessible, not lost. In-progress operations pause and resume; inputs are never consumed without outputs.
+
+---
+
+## 7. Machine Servers (data-driven)
+
+### 7.1 Concept
+A Machine Server is crafted from the **real machine item** plus rack hardware. It runs the recipe types of that machine virtually inside a Machine Rack.
+
+### 7.2 Server type definition (datapack)
+Location: `data/<namespace>/rackmount/server_type/<name>.json`
+
+```jsonc
+{
+  "required_mods": ["mekanism"],          // type is ignored entirely if any are missing
+  "machine_item": "mekanism:crusher",     // shown in tooltip / JEI; used by the crafting recipe
+  "recipe_types": ["mekanism:crushing"],
+  "handler": "rackmount:mekanism/item_to_item", // code adapter that understands the recipe class
+  "ticks_per_operation": 200,             // or the string "recipe" to use the recipe's own duration (codec must accept int OR "recipe")
+  "energy_per_tick": 20,                  // FE/t while active
+  "idle_energy_per_tick": 8,              // FE/t always
+  "tier": 2                               // progression gate, see §13
+}
+```
+
+- The crafting recipe for each Machine Server lives in normal recipe JSON with a NeoForge `neoforge:mod_loaded` condition, so it doesn't exist without the mod.
+- Server types load on datapack reload into an **immutable index**, built on the main thread, then handed to network threads.
+- Missing mod → type skipped silently (debug log only). Existing servers of a now-missing type show "Unknown type" and do nothing, but are **not deleted**.
+
+### 7.3 Handlers (code)
+Handlers adapt a recipe class into a uniform `VirtualRecipe` (inputs, outputs, chances, duration). Built-in:
+
+| Handler | Covers |
+|---|---|
+| `rackmount:cooking` | smelting, blasting, smoking, campfire (uses recipe duration) |
+| `rackmount:stonecutting` | stonecutter |
+| `rackmount:smithing` | smithing transform |
+| `rackmount:crafting` | shaped/shapeless (the **Assembler** server; used by autocrafting) |
+| `rackmount:mekanism/item_to_item` | crushing, enriching, smelting-likes |
+| `rackmount:mekanism/item_chemical_to_item` | injecting, purifying, metallurgic infusing **[VERIFY recipe classes]** |
+| further Mekanism handlers | added per recipe class as needed |
+
+Handlers that depend on another mod live in `compat.<modid>` and are only class-loaded when `ModList.get().isLoaded(modid)` is true.
+
+### 7.4 Processing model
+- Each Machine Rack has a `progress` accumulator. Each network tick: `progress += speedMultiplier`; while `progress >= ticksPerOp` and inputs are available and energy is paid → complete one operation.
+- **Batching:** completions within a tick are applied as one storage transaction.
+- Inputs are **reserved** before an operation starts and **consumed** only when it completes (§8.3).
+- Random byproducts use a seeded RNG per rack for reproducibility in tests.
+- **Falling behind:** the main thread sends one tick command per server tick. If a network thread is behind, it processes missed ticks up to `maxCatchUpTicks` (config, default 20) in one pass and drops the rest (logged at debug, counted in the profiler). This keeps throughput roughly correct without a backlog spiral.
+
+### 7.5 Groups
+Configured in the Controller (or any Terminal with Configure permission): name, color, mode, members.
+
+- **Parallel:** members must share a server type. A job is split across members.
+- **Chain:** a directed acyclic graph of members; each member's outputs feed one or more downstream members (e.g. Injector → Purifier → Crusher → Enricher, or one Crusher feeding two Enrichers). Branching is allowed: an edge can be filtered by item key, and unfiltered outputs that several members accept are split round-robin. Cycles are rejected when the group is saved. Intermediate items stay inside the group buffer, never touching storage; outputs that no downstream member accepts (including those of members with no outgoing edge) go to storage.
+- **Individual:** not in a group (default).
+- Max group size: config (default 16). Overhead per extra member (§11).
+
+---
+
+## 8. Storage
+
+### 8.1 Item keys
+- `ItemKey` = `Item` + `DataComponentPatch`, immutable, cached hash. Counts are `long`.
+- Same pattern for `FluidKey`, and `ChemicalKey` in Mekanism compat.
+
+### 8.2 Persistence (important)
+- Storage Server items hold **only a UUID** in a data component. Contents live in a `SavedData` (on the overworld) keyed by UUID.
+  - Reason: large contents on the item bloat chunk/player data and can exceed packet limits, which can lock players out of a world.
+- **Duplicate UUIDs** (e.g. creative copy): a UUID can be mounted in only one rack at a time. A second mount shows "ID conflict" and is read-only/inert.
+- Orphaned data (item destroyed) is kept; admin command `/rackmount storage purge <uuid>` removes it.
+- **Type limit** per server (default 63) and **capacity** per tier (§11).
+
+### 8.3 Transactions
+All storage changes go through `StorageTransaction` on the network thread:
+1. `reserve(key, amount)` → reservation handle
+2. `commit(handle)` or `rollback(handle)`
+
+A transaction may reserve **several keys** and is all-or-nothing: if any reservation fails, every reservation in the transaction is released (needed for crafting jobs, §9.3 step 4, and batched operations, §7.4).
+
+Rules: an item is never counted in two places; a failed world insert (main thread) always rolls back. Every path that moves items must have a dupe test (§16).
+
+### 8.4 Priority
+Storage Racks have priority; inserts go to highest-priority server that accepts the item, extracts come from lowest priority first.
+
+---
+
+## 9. Autocrafting (full scope)
+
+### 9.1 Patterns
+- Encoded in a Pattern Terminal onto a Blank Pattern.
+- **Crafting pattern:** a crafting-table recipe; executed by an **Assembler** Machine Server.
+- **Processing pattern:** inputs → outputs + a target **server type** (or a specific Group).
+- **External processing pattern (optional, Phase 9):** targets an Interface Rack, for machines that aren't servers. This is how unsupported mods' machines can still be used.
+- Patterns are installed in Pattern Racks. Duplicate patterns for the same output resolve by Pattern Rack priority.
+
+### 9.2 Compute
+- Compute Racks hold Memory Modules (max items in flight per job) and Co-processors (parallel jobs).
+- A job requires one free co-processor slot and enough memory.
+
+### 9.3 Job lifecycle
+1. **Request** from Terminal (item + amount).
+2. **Plan** on a planner pool thread against a **read-only snapshot** of storage + patterns. Produces a tree of steps, totals, missing items. Detects cycles; max depth config (default 32); time budget per plan (default 50 ms) before reporting "too complex".
+3. **Preview** shown to the player (uses, crafts, missing). Player confirms.
+4. **Reserve** all leaf inputs atomically on the network thread. If the snapshot is stale and reservation fails, re-plan once, then report.
+5. **Execute:** steps dispatched to idle Machine Racks / Groups of the right type, respecting dependencies. Intermediate outputs stay in the job buffer.
+6. **Complete:** final outputs go to storage (or the requesting player/terminal). Cancel at any time returns everything in the job buffer to storage.
+
+### 9.4 Rules
+- Jobs survive save/load (job state in SavedData).
+- No job may consume an item it didn't reserve.
+- If a required server type is missing from the network, the plan says so explicitly.
+
+---
+
+## 10. Security
+
+- **No Security Rack:** network is open to everyone (full access).
+- **With a Security Rack:** the player who placed it is the **owner** (full access, cannot be removed). Everyone else needs a **Bound Access Card** in the rack.
+- Cards are bound to a player **UUID**; a stolen card does nothing for another player.
+- Permission flags per card: `VIEW`, `INSERT`, `EXTRACT`, `CRAFT`, `CONFIGURE` (groups, priorities, patterns), `BUILD` (new blocks join the network).
+- **BUILD** is enforced by storing the placer UUID on each network block; blocks placed by unauthorized players stay disconnected ("Unauthorized").
+- Fake players (other mods' placers): config `allowFakePlayerBuild` (default false).
+- All permission checks happen on the **server** side; clients only display.
+
+---
+
+## 11. Default numbers (all in config)
+
+| Setting | Default |
+|---|---|
+| Controller base ports | 16 |
+| Ports per Switch Rack | 128 |
+| Max Switch Racks | 96 (→ 12,288 from switches + 16 base = 12,304 ports max) |
+| Controller buffer | 100,000 FE |
+| Controller idle | 20 FE/t |
+| Switch Rack idle | 10 FE/t |
+| Machine Rack idle | from JSON (fallback 8 FE/t) |
+| Machine Rack active | from JSON; guideline: real machine × 1.25 |
+| Group overhead | +2 FE/t per member beyond the first |
+| Max group size | 16 |
+| Sleep after / idle fraction / wake | 600 ticks / 10% / 40 ticks |
+| Item Storage T1–T4 capacity | 16k / 64k / 256k / 1M items, 63 types |
+| Item Storage T1–T4 idle | 2 / 4 / 8 / 16 FE/t |
+| Fluid Storage T1–T4 | 64 / 256 / 1,024 / 4,096 buckets |
+| Battery Module T1–T3 | 1M / 4M / 16M FE |
+| Compute Rack idle | 16 FE/t (+ active 32 FE/t per running job) |
+| Memory Module T1–T3 | 1k / 4k / 16k items in flight |
+| Co-processor T1–T3 | 1 / 2 / 4 parallel jobs |
+| Interface export interval | 10 ticks, backoff to 100 when idle |
+| Terminal sync rate | 4 Hz |
+| Max network blocks | 32,768 (includes cables) |
+| Max catch-up ticks | 20 |
+
+Pack makers also get: server-type allow/deny list, global energy multiplier, global speed multiplier.
+
+---
+
+## 12. Mod compatibility
+
+- **Required:** NeoForge only.
+- **Optional (soft):** Mekanism (machine servers + chemical storage), JEI/EMI (recipe display + pattern encoding transfer), Jade/WTHIT (status tooltips).
+- Every integration lives in `compat.<modid>`, guarded by `ModList.isLoaded`, with `compileOnly` dependencies.
+- Blocks/items are **always registered** (registries must match between client and server). Mod-dependent items (e.g. Chemical Storage Server) are hidden from creative tabs / JEI and have no recipe when the mod is absent.
+- **Not supported:** Create.
+
+---
+
+## 13. Progression (initial)
+
+| Tier | Unlocks |
+|---|---|
+| 1 (early-mid) | Controller, Cable, Machine Rack, Storage Rack T1, Terminal, vanilla machine servers (furnace, blast furnace, smoker, stonecutter) |
+| 2 (mid) | Switch Rack, UPS Rack T1, Storage T2, Mekanism basic machine servers, Interface Rack, Security Rack |
+| 3 (mid-late) | Pattern Terminal, Pattern Rack, Compute Rack, Assembler server, Storage T3 |
+| 4 (late) | Storage T4, Memory/Co-processor T3, Battery T3, Wireless Terminal |
+
+Controller should cost more than a few real machines, so players build real machines first.
+
+---
+
+## 14. Architecture
+
+### 14.1 Packages
+Base package: `dev.rackmount`. `core` is a separate Gradle source set (`src/core/java`, tests in `src/coreTest/java`, run by `gradlew coreTest`, part of `gradlew build`). Minecraft and NeoForge are not on its classpath, so rule 3 is enforced by the compiler; its classes are packed into the mod jar. Everything else lives in `src/main/java`.
+
+```
+rackmount/
+  core/            # PURE JAVA. No net.minecraft / neoforge imports. Fully unit-testable.
+    storage/       # keys (abstract), inventory index, transactions
+    network/       # topology model, ports, power accounting, priorities
+    processing/    # VirtualRecipe, progress math, groups
+    crafting/      # planner, job state machine
+  runtime/         # network threads, command/effect queues, snapshots
+  world/           # world bridge: capabilities, block entities, chunk events
+  content/         # blocks, items, block entities, menus, registration
+  data/            # server_type JSON loading, codecs, SavedData
+  client/          # screens, renderers, client sync
+  compat/
+    mekanism/
+    jei/
+  config/
+```
+
+### 14.2 Threading model
+- A fixed pool of `networkThreads` workers (config, default 2). Each network is **pinned to one worker**; that worker is the **only writer** of the network's state.
+- **Main → network:** `NetworkCommand` via MPSC queue (topology updated, rack added/removed, interface inserted items, player request, tick N).
+- **Network → main:** `WorldEffect` via queue (push items to an external inventory, send terminal sync, update block state visuals). Main thread drains effects each server tick within a **time budget** (default 2 ms); leftovers carry over.
+- The main thread **never waits** on a network thread during normal ticks.
+- **Save:** on level save, main requests a snapshot; the network thread produces an immutable snapshot; main waits up to a bounded timeout (default 500 ms) and writes it. On timeout, log a warning and write the previous snapshot.
+- **Save consistency:** storage contents, reservations, job state, group buffers and Interface buffers of a network are written from the **same** snapshot, never mixed from different points in time. Otherwise a crash between two writes could duplicate or lose items (e.g. job outputs already in storage while the job is saved as still running).
+- **Server stop:** drain queues, final snapshot, shut down pool.
+- **Planner** threads read immutable snapshots only.
+
+### 14.3 Interface Rack I/O (the only world-facing logistics)
+- **Import:** the Interface exposes `IItemHandler` / `IFluidHandler`. Inserts go into a small **main-thread buffer** (fixed size) so the capability can answer synchronously without asking the network thread; buffer contents are sent as a command. Items still in the buffer at save time are saved with the Interface Rack and re-sent on load; if the rack is broken, they drop as items. They are never discarded.
+- **Export:** network emits `WorldEffect`s; main thread inserts into the adjacent inventory; any remainder is returned via command (rollback). Interval + idle backoff per §11.
+
+### 14.4 Client sync
+- Terminals receive full list on open, then **deltas** at 4 Hz, generated from network snapshots and sent by the main thread.
+
+---
+
+## 15. Implementation phases
+
+Each phase ends with its acceptance criteria passing. Don't start the next phase early.
+
+| # | Phase | Acceptance criteria |
+|---|---|---|
+| 0 | Project setup (ModDevGradle, Parchment, CI, `core` module with JUnit) | Builds, runs dev client/server, empty tests pass. |
+| 1 | `core/storage`: keys, index, transactions | Unit tests: insert/extract/reserve/rollback, type limits, no negative counts, property-based dupe tests. |
+| 2 | Topology + Controller + Cable + ports + conflict state | GameTest: network forms, conflict on 2 controllers, colored cables isolate, debounce coalesces rebuilds. |
+| 3 | Runtime: network threads, queues, snapshots, save/load | Stress test: 100 networks, no main-thread waits in tick (spark), save/load round-trip exact. |
+| 4 | Power pool, UPS Rack, priorities, shortage behavior | GameTest: shortage disables by priority, critical stays up, no item loss on power loss. |
+| 5 | Storage Rack + Item/Fluid servers + Terminal | Insert/extract via terminal, UUID persistence, ID-conflict handling, terminal deltas. |
+| 6 | Machine Rack + server_type JSON + vanilla handlers + groups + sleep | Furnace server smelts at expected rate; Parallel and Chain verified; reload datapack safely. |
+| 7 | Interface Rack | Hopper → interface → storage; storage → interface → chest; failed insert rolls back. |
+| 8 | Security Rack + Access Cards + Wireless Terminal | Permission matrix tests; unauthorized BUILD stays disconnected. |
+| 9 | Autocrafting: patterns, Pattern/Compute Racks, planner, jobs, Assembler | Multi-step craft completes; cancel returns everything; jobs survive restart; cycles detected. |
+| 10 | Mekanism compat (handlers, chemical storage) | Mekanism ore chain via Chain group; game runs fine without Mekanism installed. |
+| 11 | JEI/EMI, Jade, admin commands, profiler screen | Pattern transfer from JEI; `/rackmount networks` lists size, ports, cost. |
+| 12 | Balance + performance pass | Benchmark (§16.3) meets target. |
+
+---
+
+## 16. Testing & performance
+
+### 16.1 Unit tests (`core`, JUnit)
+- Every storage operation; reservation invariants; planner on synthetic recipe graphs (including cycles and missing items).
+
+### 16.2 Game tests (NeoForge GameTest)
+- One structure per acceptance criterion in §15.
+
+### 16.3 Benchmark (spark)
+- Scenario A: 32 Mekanism machines + AE2 (or Refined Storage) with buses, processing ore continuously.
+- Scenario B: equivalent Rackmount network.
+- **Target:** Rackmount main-thread time ≤ 25% of Scenario A for the same throughput.
+
+### 16.4 Dupe checklist (run every release)
+Break rack mid-operation · break storage rack mid-extract · power loss mid-craft · server crash (kill process) mid-job · chunk unload mid-export · creative-copied storage server · two players extracting the last item simultaneously · cancel job during final step.
+
+---
+
+## 17. Hard rules (copy into `CLAUDE.md`)
+
+```markdown
+# Rackmount — rules for Claude Code
+Read docs/DESIGN.md before making changes. It is the source of truth.
+
+1. Never access Level, BlockEntity, capabilities, or any world state from a network or planner thread. All world access goes through the world bridge on the main thread.
+2. Each network's state has exactly one writer: its pinned network thread. Other threads use commands, effects or immutable snapshots.
+3. `core/` must not import net.minecraft or net.neoforged. Keep it pure and unit-tested.
+4. Racks and cables must not tick. Use events and network-thread processing.
+5. Items move only through StorageTransaction (reserve → commit/rollback). Any new item path needs a dupe test.
+6. Never store storage contents on an item; store a UUID and keep contents in SavedData.
+7. Code depending on another mod lives in compat/<modid>, uses compileOnly deps, and is only class-loaded when that mod is present.
+8. All gameplay numbers come from config or datapack JSON, never hard-coded.
+9. Work one phase at a time (DESIGN.md §15). A phase is done only when its acceptance criteria pass.
+10. If a change contradicts DESIGN.md, update the doc and the Decision Log in the same change, or ask first.
+11. Treat [VERIFY] items as unconfirmed: check the actual API in the dependency version before using.
+```
+
+---
+
+## 18. Decision log
+
+| Date | Decision |
+|---|---|
+| 2026-12-19 | One Machine Server per Machine Rack; Storage Racks hold multiple servers. |
+| 2026-12-19 | Network-wide ports with Switch Racks (hard cap); no per-cable channels. |
+| 2026-12-19 | Single cable for data + power; Controller is sole power input. |
+| 2026-12-19 | No standalone racks; UPS Racks for energy storage. |
+| 2026-12-19 | Idle + active power; sleep mode; priority shutdown. |
+| 2026-12-19 | Groups: Parallel and Chain. |
+| 2026-12-19 | Full autocrafting in scope. |
+| 2026-12-19 | Mod integrations optional and only shown when the mod is installed. Create not supported. |
+| 2026-12-19 | Security Rack with UUID-bound Access Cards. |
+| 2026-12-19 | Design moved to `docs/DESIGN.md`. |
+| 2026-12-19 | Switch Rack: 128 ports each, max 96 per network (12,288 + 16 base = 12,304 ports). `maxNetworkBlocks` raised 4,096 → 32,768 so the port cap is reachable. |
+| 2026-12-19 | Critical is a per-rack toggle (default on for Storage, Security, Terminals; Controller always critical), not a UPS Rack flag. |
+| 2026-12-19 | Network threads that fall behind catch up at most `maxCatchUpTicks` (20); the rest are dropped. |
+| 2026-12-19 | Chain groups may branch (DAG, filtered edges, round-robin split); cycles rejected. |
+| 2026-12-19 | StorageTransaction supports atomic reservation of several keys. |
+| 2026-12-19 | All of a network's persisted state is written from one snapshot; Interface import buffers are persisted. |
+| 2026-12-19 | License: LGPL-3.0. |
+| 2026-12-19 | Mod name: Rackmount, mod id `rackmount` (was working title ServerNet). |
+| 2026-12-19 | Phase 0 toolchain: NeoForge 21.1.268, ModDevGradle 2.0.151, Parchment 2024.11.17, Gradle 9.2.1 (checksum-pinned wrapper), JUnit 6.1.3. Base package `dev.rackmount`. License SPDX id `LGPL-3.0-only`. |
+| 2026-12-19 | `core` is an isolated Gradle source set rather than a subproject: simpler with ModDevGradle (one mod, one jar) while still keeping Minecraft off its classpath. |
+
+---
+
+## 19. Open questions
+
+1. Wireless terminal range model: dedicated Access Point block vs range upgrade on the terminal. (Phase 8)
+2. Upgrades on Machine Servers: carry over Mekanism upgrade items, or own speed/energy modules?
+3. Offline/unloaded processing: keep "pause" forever, or add capped catch-up in a later version?
+4. Visual style of racks (blinking LEDs per installed server, status colors).
+5. Mekanism on 1.21.1 [VERIFY]: confirm whether it uses one unified Chemical type (affects §7.3 handlers and Chemical Storage) and whether it still uses Joules or FE internally (affects §6.1). (Phase 10)
