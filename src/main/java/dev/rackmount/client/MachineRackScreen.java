@@ -99,7 +99,7 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
 
     private static int statusColor(MachineStatus status) {
         return switch (status) {
-            case RUNNING -> 0xFF2E9E4F;
+            case RUNNING, CRAFTING -> 0xFF2E9E4F;
             case IDLE, SLEEPING, WAKING -> 0xFF4A6FA5;
             case NO_POWER, OFFLINE -> 0xFF8A6D1F;
             default -> 0xFFB03030;

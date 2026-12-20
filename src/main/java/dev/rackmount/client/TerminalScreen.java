@@ -106,11 +106,11 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
     protected void init() {
         super.init();
         tabItems = addRenderableWidget(Button.builder(Component.translatable("gui.rackmount.terminal.items"), b -> setTab(Tab.ITEMS))
-                .bounds(leftPos + 80, topPos + 3, 36, 13).build());
+                .bounds(leftPos + 96, topPos + 3, 31, 13).build());
         tabFluids = addRenderableWidget(Button.builder(Component.translatable("gui.rackmount.terminal.fluids"), b -> setTab(Tab.FLUIDS))
-                .bounds(leftPos + 116, topPos + 3, 36, 13).build());
+                .bounds(leftPos + 127, topPos + 3, 31, 13).build());
         tabJobs = addRenderableWidget(Button.builder(Component.translatable("gui.rackmount.terminal.jobs"), b -> setTab(Tab.JOBS))
-                .bounds(leftPos + 152, topPos + 3, 36, 13).build());
+                .bounds(leftPos + 158, topPos + 3, 31, 13).build());
         search = new EditBox(font, leftPos + 9, topPos + 20, 118, 10, Component.translatable("gui.rackmount.terminal.search"));
         search.setBordered(true);
         search.setMaxLength(64);
@@ -512,7 +512,7 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
             String name = menu.selectedType().map(id -> ServerTypes.client().get(id))
                     .map(t -> BuiltInRegistries.ITEM.get(t.machineItem()).getDescription().getString())
                     .orElse(Component.translatable("gui.rackmount.pattern.no_type").getString());
-            g.drawCenteredString(font, font.plainSubstrByWidth(name, 70), leftPos + 247, topPos + 22, 0xFFFFFFFF);
+            g.drawCenteredString(font, font.plainSubstrByWidth(name, 74), leftPos + 247, topPos + 22, 0xFFFFFFFF);
         }
     }
 
@@ -535,13 +535,14 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
 
     @Override
     protected void renderLabels(GuiGraphics g, int mouseX, int mouseY) {
-        g.drawString(font, title, titleLabelX, titleLabelY, Panels.TEXT, false);
+        g.drawString(font, font.plainSubstrByWidth(title.getString(), 96 - 2 - titleLabelX), titleLabelX, titleLabelY,
+                Panels.TEXT, false);
         g.drawString(font, playerInventoryTitle, inventoryLabelX, inventoryLabelY, Panels.TEXT, false);
         String count = tab == Tab.JOBS
                 ? Panels.compact(menu.jobs().size()) + " " + Component.translatable("gui.rackmount.terminal.job_count").getString()
                 : Panels.compact(entries.size()) + " " + Component.translatable(fluidTab
                 ? "gui.rackmount.terminal.fluid_types" : "gui.rackmount.terminal.item_types").getString();
-        g.drawString(font, count, imageWidth - 8 - font.width(count), inventoryLabelY, Panels.TEXT, false);
+        g.drawString(font, count, 187 - font.width(count), inventoryLabelY, Panels.TEXT, false);
     }
 
     private void renderGridTooltip(GuiGraphics g, int mouseX, int mouseY) {

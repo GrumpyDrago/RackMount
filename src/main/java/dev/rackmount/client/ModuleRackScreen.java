@@ -53,11 +53,12 @@ public final class ModuleRackScreen extends AbstractContainerScreen<ModuleRackMe
             g.drawString(font, value, 27 - font.width(value) / 2, 54, Panels.TEXT, false);
         } else {
             g.drawString(font, Component.translatable("gui.rackmount.compute.memory"), 8, 17, Panels.TEXT, false);
-            g.drawString(font, Component.translatable("gui.rackmount.compute.coprocessors"), 98, 17, Panels.TEXT, false);
+            Component coprocessors = Component.translatable("gui.rackmount.compute.coprocessors");
+            g.drawString(font, coprocessors, imageWidth - 8 - font.width(coprocessors), 17, Panels.TEXT, false);
             g.drawString(font, Component.translatable("gui.rackmount.compute.jobs", menu.runningJobs(), menu.parallel()),
-                    8, 52, Panels.TEXT, false);
-            g.drawString(font, Component.translatable("gui.rackmount.compute.memory_per_job", Panels.compact(menu.memory())),
-                    8, 62, Panels.TEXT, false);
+                    8, 54, Panels.TEXT, false);
+            Component memory = Component.translatable("gui.rackmount.compute.memory_per_job", Panels.compact(menu.memory()));
+            g.drawString(font, memory, imageWidth - 8 - font.width(memory), 54, Panels.TEXT, false);
         }
     }
 
