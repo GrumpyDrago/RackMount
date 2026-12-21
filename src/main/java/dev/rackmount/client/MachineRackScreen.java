@@ -217,7 +217,7 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
         return switch (status) {
             case RUNNING, CRAFTING -> 0xFF2E9E4F;
             case IDLE, SLEEPING, WAKING -> 0xFF4A6FA5;
-            case NO_POWER, OFFLINE, NO_CHEMICAL, NO_FLUID -> 0xFF8A6D1F;
+            case NO_POWER, OFFLINE, NO_CHEMICAL, NO_FLUID, NO_TOOLS -> 0xFF8A6D1F;
             default -> 0xFFB03030;
         };
     }

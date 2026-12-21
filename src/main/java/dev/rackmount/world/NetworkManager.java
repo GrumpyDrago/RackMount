@@ -133,7 +133,7 @@ public final class NetworkManager {
         return MANAGERS.computeIfAbsent(level, NetworkManager::new);
     }
 
-    static Collection<NetworkManager> all() {
+    public static Collection<NetworkManager> all() {
         return List.copyOf(MANAGERS.values());
     }
 
@@ -416,7 +416,12 @@ public final class NetworkManager {
             return true;
         }
         NetworkIndex.Network<BlockPos> n = index.networkAt(pos);
-        return n == null || policy(n).allows(player.getUUID(), permission);
+        return n == null || policy(n).allows(player.getUUID(), teams(player.getUUID()), permission);
+    }
+
+    /** The team keys of {@code player} (Phase 21); asked at each check, so team changes count at once. */
+    private Set<String> teams(UUID player) {
+        return dev.rackmount.security.Teams.keysOf(level.getServer(), player);
     }
 
     /** Like {@link #allows}, but tells the player what is missing. Returns true if denied. */
@@ -526,7 +531,7 @@ public final class NetworkManager {
                 continue;
             }
             placers.placer(pos).ifPresent(placer -> {
-                if (!policy.allows(placer, Permission.BUILD) && !opBypass(placer)) {
+                if (!policy.allows(placer, teams(placer), Permission.BUILD) && !opBypass(placer)) {
                     out.add(pos);
                 }
             });
@@ -541,6 +546,32 @@ public final class NetworkManager {
         var server = level.getServer();
         return server.getProfileCache() != null && server.getProfileCache().get(player)
                 .map(profile -> server.getPlayerList().isOp(profile)).orElse(false);
+    }
+
+    /**
+     * Team membership may have changed (Phase 21, {@link dev.rackmount.security.TeamWatch}): every
+     * network whose rules name a team whose members differ from {@code previous} is judged again
+     * (BUILD of blocks already placed). Fills {@code current} with the members of the teams seen.
+     * Permission checks need no re-judging: they ask for teams each time.
+     */
+    public void recheckTeams(java.util.Map<String, Set<UUID>> previous, java.util.Map<String, Set<UUID>> current) {
+        requireMainThread(level);
+        for (NetworkIndex.Network<BlockPos> n : List.copyOf(index.networks())) {
+            SecurityPolicy policy = policy(n);
+            boolean changed = false;
+            for (String team : policy.teamGrants().keySet()) {
+                Set<UUID> members = current.computeIfAbsent(team,
+                        key -> dev.rackmount.security.Teams.members(level.getServer(), key));
+                Set<UUID> before = previous.get(team);
+                if (before != null && !before.equals(members)) {
+                    changed = true;
+                }
+            }
+            if (changed) {
+                policies.remove(n.id());
+                markDirty(n.topology().nodes().iterator().next());
+            }
+        }
     }
 
     /** A Security Rack's owner or cards changed: rules and BUILD are judged again. */
@@ -571,7 +602,7 @@ public final class NetworkManager {
         if (player instanceof ServerPlayer sp && !(RackmountConfig.OPS_BYPASS_SECURITY.get() && sp.hasPermissions(2))) {
             for (net.minecraft.core.Direction d : net.minecraft.core.Direction.values()) {
                 NetworkIndex.Network<BlockPos> n = index.networkAt(pos.relative(d));
-                if (n != null && !policy(n).allows(player.getUUID(), Permission.BUILD)) {
+                if (n != null && !policy(n).allows(player.getUUID(), teams(player.getUUID()), Permission.BUILD)) {
                     sp.displayClientMessage(net.minecraft.network.chat.Component.translatable(
                             "message.rackmount.security.unauthorized_build"), true);
                     return;
@@ -976,7 +1007,7 @@ public final class NetworkManager {
         return List.copyOf(running.values());
     }
 
-    ServerLevel level() {
+    public ServerLevel level() {
         return level;
     }
 

@@ -24,7 +24,7 @@ using the network's power.
 
 The rack has the slots of the machine it simulates (see [Slots and upgrades](slots-and-upgrades.md)).
 Fill the inputs, take the outputs; the screen shows progress and status (Running, Idle, Output full,
-Needs chemical...). For a stonecutter, pick the output you want.
+Needs chemical, Needs tools...). For a stonecutter, pick the output you want.
 
 Chemicals and fluids a recipe needs come from the network's storage into the rack's own tanks;
 fluid results go back to storage.

@@ -340,8 +340,10 @@ final class MachineWork {
                     tendFluid(level, service, pos, e, rack, op.fluid());
                 }
                 flushFluidOut(level, service, pos, e, rack);
-                maxOps = possibleOps(level, pos, op, -1);
-                e.reason = waitReason(rack, op, maxOps);
+                // A batch never runs longer than the tools last (Phase 22): no tools, no work.
+                int tools = handler.toolOps(type, rack.upgrades());
+                maxOps = Math.min(possibleOps(level, pos, op, -1), tools);
+                e.reason = tools <= 0 ? MachineStatus.NO_TOOLS : waitReason(rack, op, maxOps);
             }
             }
         }
@@ -639,13 +641,16 @@ final class MachineWork {
         MachineHandler.Upgraded upgraded = MachineHandlers.get(type.handler())
                 .map(h -> h.upgrade(type, lend.op(), rack.upgrades(), true))
                 .orElse(new MachineHandler.Upgraded(lend.op(), 1));
+        // A lent rack needs its tools too, and wears them (Phase 22).
+        int tools = MachineHandlers.get(type.handler()).map(h -> h.toolOps(type, rack.upgrades())).orElse(Integer.MAX_VALUE);
+        maxOps = Math.min(maxOps, tools);
         MachineHandler.Operation lentOp = upgraded.op();
         e.op = lend.op();
         e.baseOp = null;
         e.laneOps = null;
         e.laneBase = null;
         e.lentOp = lentOp;
-        e.reason = MachineStatus.CRAFTING;
+        e.reason = tools <= 0 ? MachineStatus.NO_TOOLS : MachineStatus.CRAFTING;
         MachineHandler.ChemicalNeed need = lentOp.chemical();
         if (need != null) {
             tendTank(level, service, pos, e, rack, need);
@@ -1119,15 +1124,29 @@ final class MachineWork {
         if (e != null && e.lend != null) {
             if (c.version() >= e.lendFrom && e.lend.op().token() == c.token()) {
                 MachineHandler.Operation lentOp = e.lentOp != null && e.lentOp.token() == c.token() ? e.lentOp : e.lend.op();
-                int ops = takeLentFluid(level, c.rack(), lentOp, c.ops());
+                Optional<MachineRackBlockEntity> lentRack = rack(level, c.rack());
+                Optional<ServerType> lentType = lentRack.flatMap(MachineRackBlockEntity::type);
+                Optional<MachineHandler> lentHandler = lentType.flatMap(t -> MachineHandlers.get(t.handler()));
+                int ops = c.ops();
+                if (lentHandler.isPresent()) {
+                    // Tools taken out or worn out while the batch ran: only what they still allow counts.
+                    ops = Math.min(ops, lentHandler.get().toolOps(lentType.get(), lentRack.get().upgrades()));
+                }
+                ops = takeLentFluid(level, c.rack(), lentOp, ops);
                 ops = takeLentChemical(level, c.rack(), lentOp, ops);
+                if (ops > 0 && lentHandler.isPresent()) {
+                    MachineHandler.UpgradeUse worn = lentHandler.get().wear(lentType.get(), ops, lentRack.get().upgrades(), level);
+                    if (worn != null) {
+                        lentRack.get().replaceUpgrades(worn);
+                    }
+                }
                 if (ops > 0 && running.crafting.finished(level, e.lend, ops) == 0) {
                     e.lend = null;
                     e.op = null;
                 }
             }
             dirty.add(c.rack());
-            return; // a lent rack's slots are not touched
+            return; // a lent rack's item slots are not touched (only its tools wear)
         }
         if (e == null || e.op == null || c.version() <= e.lentUntil) {
             return; // the rack's recipe changed: the finished progress is dropped, never items
@@ -1152,6 +1171,9 @@ final class MachineWork {
             if (base != null && handler.isPresent()) {
                 op = handler.get().upgrade(type.get(), base, upgrades, false).op();
             }
+            if (handler.isPresent() && handler.get().toolOps(type.get(), upgrades) <= 0) {
+                break; // the tools were taken out or wore out: the rest waits for new ones
+            }
             if (!ws.applyOne(c.rack(), op, true, lane)) {
                 break;
             }
@@ -1159,6 +1181,11 @@ final class MachineWork {
             MachineHandler.UpgradeUse use = handler.isPresent() ? handler.get().finished(type.get(), op, 1, upgrades) : null;
             if (use != null) {
                 upgrades = new MachineHandler.Upgrades(use.slots(), use.state());
+                upgradesChanged = true;
+            }
+            MachineHandler.UpgradeUse worn = handler.isPresent() ? handler.get().wear(type.get(), 1, upgrades, level) : null;
+            if (worn != null) {
+                upgrades = new MachineHandler.Upgrades(worn.slots(), worn.state());
                 upgradesChanged = true;
             }
         }

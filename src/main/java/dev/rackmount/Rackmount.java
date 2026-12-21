@@ -55,6 +55,13 @@ public final class Rackmount {
         if (ModList.get().isLoaded("computercraft")) {
             dev.rackmount.compat.computercraft.ComputerCraftCompat.init(modBus); // only with CC: Tweaked (rule 7)
         }
+        // Team mods (Phase 21): FTB Teams first, so a player in both binds a Team Access Card to that team.
+        if (ModList.get().isLoaded("ftbteams")) {
+            dev.rackmount.compat.ftbteams.FtbTeamsCompat.init(modBus); // only class-loaded with FTB Teams (rule 7)
+        }
+        if (ModList.get().isLoaded("openpartiesandclaims")) {
+            dev.rackmount.compat.openpartiesandclaims.OpenPartiesCompat.init(modBus); // only with OPAC (rule 7)
+        }
         if (ModList.get().isLoaded("curios")) {
             dev.rackmount.compat.curios.CuriosCompat.init(modBus); // only class-loaded with Curios (rule 7)
         }

@@ -23,6 +23,7 @@ public final class EnderIOCompat {
         MachineHandlers.register(id("enderio/sag_milling"), new EnderIOHandlers.SagMilling());
         MachineHandlers.register(id("enderio/alloy_smelting"), new EnderIOHandlers.AlloySmelting());
         MachineHandlers.register(id("enderio/fermenting"), new EnderIOHandlers.Fermenting());
+        MachineHandlers.register(id("enderio/slicing"), new EnderIOHandlers.Slicing());
         modBus.addListener(EnderIOCompat::registerGameTests);
     }
 
@@ -32,5 +33,6 @@ public final class EnderIOCompat {
 
     private static void registerGameTests(RegisterGameTestsEvent event) {
         event.register(EnderIOGameTests.class);
+        event.register(SlicerGameTests.class);
     }
 }

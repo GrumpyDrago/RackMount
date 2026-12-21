@@ -291,6 +291,18 @@ def access_point_front(light):
     return px
 
 
+def team_card_item():
+    """Team Access Card (Phase 21): the Access Card in team blue, with three member dots."""
+    px = card_item()
+    for y in range(4, 12):
+        for x in range(2, 14):
+            if px[y][x] == (230, 230, 235, 255):
+                px[y][x] = (120, 170, 230, 255)
+    for x in (3, 5, 7):
+        px[9][x] = (245, 245, 250, 255)
+    return px
+
+
 def card_item():
     px = item_canvas()
     for y in range(4, 12):
@@ -439,6 +451,7 @@ def main() -> int:
     write_png(item_tex / "network_tool.png", tool_item())
     write_png(item_tex / "machine_server.png", machine_server_item())
     write_png(item_tex / "access_card.png", card_item())
+    write_png(item_tex / "team_access_card.png", team_card_item())
     write_png(item_tex / "wireless_terminal.png", wireless_item())
     write_png(ASSETS / "textures" / "slot" / "wireless_terminal.png", wireless_slot_icon())  # Curios slot icon
     write_png(item_tex / "blank_pattern.png", pattern_item(False))
@@ -489,7 +502,7 @@ def main() -> int:
     write_json(models / "item" / "ups_rack.json", {"parent": f"{NS}:block/ups_rack"})
 
     # Plain items.
-    for name in [f"battery_module_t{t}" for t in BATTERY_COLORS] + ["network_tool", "machine_server", "access_card", "wireless_terminal",
+    for name in [f"battery_module_t{t}" for t in BATTERY_COLORS] + ["network_tool", "machine_server", "access_card", "team_access_card", "wireless_terminal",
                                                                  "blank_pattern", "encoded_pattern"] \
             + [f"memory_module_t{t}" for t in MODULE_TIERS] + [f"coprocessor_t{t}" for t in MODULE_TIERS] + STORAGE_SERVERS \
             + list(INFINITE_SERVERS):
@@ -687,6 +700,15 @@ def main() -> int:
         "tooltip.rackmount.card.holder": "Bound to %s",
         "tooltip.rackmount.card.none": "No permissions",
         "message.rackmount.card.bound": "Access Card bound to you: give it to the Security Rack's owner.",
+        "item.rackmount.team_access_card": "Blank Team Access Card",
+        "item.rackmount.team_access_card.bound": "Team Access Card",
+        "tooltip.rackmount.team_card.blank": "Right-click to bind it to your team",
+        "tooltip.rackmount.team_card.team": "Team: %s",
+        "tooltip.rackmount.team_card.mod.ftbteams": "FTB Teams party",
+        "tooltip.rackmount.team_card.mod.openpartiesandclaims": "Open Parties and Claims party",
+        "message.rackmount.team_card.bound": "Team Access Card bound to %s: give it to the Security Rack's owner.",
+        "message.rackmount.team_card.no_team": "Join a party first (FTB Teams or Open Parties and Claims)",
+        "message.rackmount.team_card.no_team_mod": "Team Access Cards need FTB Teams or Open Parties and Claims",
         "message.rackmount.card.cleared": "The Access Card is blank again.",
         "permission.rackmount.view": "View",
         "permission.rackmount.insert": "Insert",
@@ -767,6 +789,7 @@ def main() -> int:
         "gui.rackmount.machine.status.crafting": "Crafting (job)",
         "gui.rackmount.machine.status.no_chemical": "Needs chemical",
         "gui.rackmount.machine.status.no_fluid": "Needs fluid",
+        "gui.rackmount.machine.status.no_tools": "Needs tools",
         "gui.rackmount.machine.fluid": "Fluid in: %s: %s mB",
         "gui.rackmount.machine.fluid_out": "Fluid out: %s: %s mB",
         "gui.rackmount.machine.upgrade": "Upgrade slot: %s (up to %s)",
@@ -785,6 +808,8 @@ def main() -> int:
         "upgrade.mekanism.chemical": "Chemical Upgrade",
         "upgrade.enderio.grinding_ball": "Grinding Ball",
         "upgrade.enderio.capacitor": "Capacitor",
+        "upgrade.enderio.axe": "Axe",
+        "upgrade.enderio.shears": "Shears",
         "gui.rackmount.machine.tank": "%s: %s mB",
         "gui.rackmount.pattern.crafting": "Crafting",
         "gui.rackmount.pattern.processing": "Processing",
@@ -956,13 +981,15 @@ def shaped(pattern, extra, result, count=1, components=None, mods=()):
     return recipe
 
 
-def shapeless(ingredients, result, count=1, components=None, mods=()):
+def shapeless(ingredients, result, count=1, components=None, mods=(), conditions=None):
     out = {"id": result, "count": count}
     if components:
         out["components"] = components
     recipe = {}
     if mods:
         recipe["neoforge:conditions"] = mod_conditions(mods)
+    if conditions:
+        recipe["neoforge:conditions"] = conditions
     recipe.update({"type": "minecraft:crafting_shapeless", "category": "misc", "ingredients": ingredients,
                    "result": out})
     return recipe
@@ -986,6 +1013,9 @@ def write_recipes():
                            components={"guideme:guide_id": f"{NS}:guide"}, mods=["guideme"]),
         "network_tool": shaped(["I I", " R ", " I "], {}, f"{NS}:network_tool"),
         "access_card": shapeless([{"item": "minecraft:paper"}, MATERIALS["G"], MATERIALS["R"]], f"{NS}:access_card"),
+        # Phase 21: only with a team mod (either one).
+        "team_access_card": shapeless([{"item": f"{NS}:access_card"}, {"tag": "c:gems/lapis"}, {"tag": "c:ingots/gold"}],
+                                      f"{NS}:team_access_card", conditions=[{"type": "neoforge:or", "values": mod_conditions(["ftbteams", "openpartiesandclaims"])}]),
         "blank_pattern": shaped(["WRW", "WQW", "III"], {}, f"{NS}:blank_pattern", 2),
         # Cables: 8 of any color + a dye recolor them; + a water bucket washes the color out.
         "cable_uncolored": shaped(["CCC", "CXC", "CCC"], {"C": {"tag": f"{NS}:cables"}, "X": {"item": "minecraft:water_bucket"}},

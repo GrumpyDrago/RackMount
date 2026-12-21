@@ -59,6 +59,7 @@ public final class RecipeGameTests {
             made.add(result(h, r).getItem());
         }
         boolean mekanism = ModList.get().isLoaded("mekanism");
+        boolean teamMod = ModList.get().isLoaded("ftbteams") || ModList.get().isLoaded("openpartiesandclaims");
         List<String> missing = new ArrayList<>();
         List<String> unexpected = new ArrayList<>();
         for (Item item : BuiltInRegistries.ITEM) {
@@ -67,7 +68,8 @@ public final class RecipeGameTests {
                 continue;
             }
             boolean chemical = item instanceof StorageServerItem s && s.kind() == StorageKind.CHEMICAL;
-            boolean wanted = !chemical || mekanism;
+            boolean teamCard = item == dev.rackmount.content.RackmountItems.TEAM_ACCESS_CARD.get();
+            boolean wanted = (!chemical || mekanism) && (!teamCard || teamMod); // only with their mods
             if (wanted && !made.contains(item)) {
                 missing.add(id.toString());
             } else if (!wanted && made.contains(item)) {

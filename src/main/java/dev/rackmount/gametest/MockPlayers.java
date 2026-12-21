@@ -19,6 +19,7 @@ public final class MockPlayers {
 
     private static final List<ResourceLocation> OTHER_MODS = List.of(
             ResourceLocation.fromNamespaceAndPath("mekanism", "reset_client"),
+            ResourceLocation.fromNamespaceAndPath("mekanism", "player_data"), // when mock players see each other
             ResourceLocation.fromNamespaceAndPath("jade", "server_ping_v1"),
             // Every clientbound EnderIO 8.2 payload: some go out with the datapack sync, others to
             // all players when travel anchors, capacitor banks or conduits change.

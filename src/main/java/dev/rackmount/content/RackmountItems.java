@@ -52,6 +52,8 @@ public final class RackmountItems {
     public static final DeferredItem<BlockItem> ACCESS_POINT_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.ACCESS_POINT_RACK);
     public static final DeferredItem<dev.rackmount.content.item.AccessCardItem> ACCESS_CARD = ITEMS.registerItem("access_card",
             dev.rackmount.content.item.AccessCardItem::new, new Item.Properties().stacksTo(16));
+    public static final DeferredItem<dev.rackmount.content.item.TeamAccessCardItem> TEAM_ACCESS_CARD = ITEMS.registerItem(
+            "team_access_card", dev.rackmount.content.item.TeamAccessCardItem::new, new Item.Properties().stacksTo(16));
     public static final DeferredItem<dev.rackmount.content.item.WirelessTerminalItem> WIRELESS_TERMINAL = ITEMS.registerItem(
             "wireless_terminal", dev.rackmount.content.item.WirelessTerminalItem::new, new Item.Properties().stacksTo(1));
     public static final DeferredItem<BlockItem> PATTERN_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.PATTERN_RACK);
@@ -139,6 +141,10 @@ public final class RackmountItems {
                         output.accept(SECURITY_RACK.get());
                         output.accept(ACCESS_POINT_RACK.get());
                         output.accept(ACCESS_CARD.get());
+                        if (net.neoforged.fml.ModList.get().isLoaded("ftbteams")
+                                || net.neoforged.fml.ModList.get().isLoaded("openpartiesandclaims")) {
+                            output.accept(TEAM_ACCESS_CARD.get()); // useless without a team mod
+                        }
                         output.accept(WIRELESS_TERMINAL.get());
                         output.accept(PATTERN_TERMINAL.get());
                         output.accept(PATTERN_RACK.get());

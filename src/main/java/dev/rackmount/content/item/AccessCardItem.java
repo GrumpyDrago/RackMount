@@ -37,6 +37,14 @@ public final class AccessCardItem extends Item {
                 ? Optional.ofNullable(stack.get(RackmountDataComponents.CARD_HOLDER.get())) : Optional.empty();
     }
 
+    /**
+     * Whether {@code stack} is a bound card of either kind (an Access Card bound to a player or a
+     * Team Access Card bound to a team): what a Security Rack slot takes.
+     */
+    public static boolean isBound(ItemStack stack) {
+        return holder(stack).isPresent() || TeamAccessCardItem.team(stack).isPresent();
+    }
+
     public static int permissions(ItemStack stack) {
         Integer p = stack.get(RackmountDataComponents.CARD_PERMISSIONS.get());
         return p == null ? 0 : p & Permission.ALL;
@@ -95,6 +103,11 @@ public final class AccessCardItem extends Item {
             return;
         }
         tooltip.add(Component.translatable("tooltip.rackmount.card.holder", holder.get().name()).withStyle(ChatFormatting.GRAY));
+        permissionsTooltip(stack, tooltip);
+    }
+
+    /** The card's permissions as a tooltip line (both card kinds). */
+    static void permissionsTooltip(ItemStack stack, List<Component> tooltip) {
         int mask = permissions(stack);
         MutableComponent list = Component.empty();
         boolean first = true;

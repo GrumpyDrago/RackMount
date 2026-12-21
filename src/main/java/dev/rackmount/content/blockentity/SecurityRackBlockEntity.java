@@ -4,6 +4,7 @@ import dev.rackmount.config.RackmountConfig;
 import dev.rackmount.content.RackmountBlockEntities;
 import dev.rackmount.content.RackmountDataComponents;
 import dev.rackmount.content.item.AccessCardItem;
+import dev.rackmount.content.item.TeamAccessCardItem;
 import dev.rackmount.core.security.Permission;
 import dev.rackmount.core.security.SecurityPolicy;
 import dev.rackmount.security.CardHolder;
@@ -27,7 +28,8 @@ import net.minecraft.world.level.block.state.BlockState;
 
 /**
  * The Security Rack (DESIGN.md §10): its owner (the player who placed it) may do everything; every
- * other player only what the Bound Access Cards in its 18 slots allow. Main thread only; never
+ * other player only what the Bound Access Cards in its 18 slots allow, and the Team Access Cards
+ * for the teams they are in (Phase 21). Main thread only; never
  * ticks. Any change re-judges the network's rules and BUILD.
  */
 public final class SecurityRackBlockEntity extends RackBlockEntity {
@@ -69,16 +71,18 @@ public final class SecurityRackBlockEntity extends RackBlockEntity {
     /** The rules this rack sets. */
     public SecurityPolicy policy() {
         List<Map.Entry<UUID, Integer>> grants = new ArrayList<>();
+        List<Map.Entry<String, Integer>> teams = new ArrayList<>();
         for (ItemStack card : cards) {
             AccessCardItem.holder(card).ifPresent(h -> grants.add(Map.entry(h.id(), AccessCardItem.permissions(card))));
+            TeamAccessCardItem.team(card).ifPresent(t -> teams.add(Map.entry(t.key(), AccessCardItem.permissions(card))));
         }
-        return SecurityPolicy.secured(owner().map(CardHolder::id), grants);
+        return SecurityPolicy.secured(owner().map(CardHolder::id), grants, teams);
     }
 
     /** Server side: toggles {@code permission} on the card in {@code slot}. */
     public void toggle(int slot, Permission permission) {
         ItemStack card = cards.get(slot);
-        if (AccessCardItem.holder(card).isEmpty()) {
+        if (!AccessCardItem.isBound(card)) {
             return;
         }
         card.set(RackmountDataComponents.CARD_PERMISSIONS.get(), AccessCardItem.permissions(card) ^ permission.bit());
@@ -126,7 +130,7 @@ public final class SecurityRackBlockEntity extends RackBlockEntity {
                 : null;
     }
 
-    /** The card slots: Bound Access Cards only, one per slot. */
+    /** The card slots: bound Access Cards and Team Access Cards only, one per slot. */
     private final class Cards implements Container {
 
         @Override
@@ -175,7 +179,7 @@ public final class SecurityRackBlockEntity extends RackBlockEntity {
 
         @Override
         public boolean canPlaceItem(int slot, ItemStack stack) {
-            return AccessCardItem.holder(stack).isPresent();
+            return AccessCardItem.isBound(stack);
         }
 
         @Override

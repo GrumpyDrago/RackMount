@@ -590,6 +590,27 @@ public final class TerminalMenu extends AbstractContainerMenu implements GhostMe
      * A processing pattern's inputs are exactly what one operation takes, so a plan and a running
      * job count the same items.
      */
+    /**
+     * A processing pattern's inputs: what each need takes, in order. A need from its own slot (the
+     * Slice'n'Splice's) keeps its place, gaps included, so the machine finds the recipe again.
+     */
+    public static List<ItemStack> exactInputs(List<MachineHandler.Need> needs) {
+        List<ItemStack> exact = new ArrayList<>();
+        List<ItemStack> anywhere = new ArrayList<>();
+        for (MachineHandler.Need n : needs) {
+            if (n.slot() >= 0) {
+                while (exact.size() <= n.slot()) {
+                    exact.add(ItemStack.EMPTY);
+                }
+                exact.set(n.slot(), n.key().toStack(n.count()));
+            } else {
+                anywhere.add(n.key().toStack(n.count()));
+            }
+        }
+        exact.addAll(anywhere);
+        return exact;
+    }
+
     private EncodedPattern processingPattern(List<ItemStack> inputs, ServerLevel level) {
         Optional<ResourceLocation> id = selectedType();
         Optional<ServerType> type = id.flatMap(ServerTypes::get);
@@ -603,10 +624,7 @@ public final class TerminalMenu extends AbstractContainerMenu implements GhostMe
         if (op.isEmpty()) {
             return null;
         }
-        List<ItemStack> exact = new ArrayList<>();
-        for (MachineHandler.Need n : op.get().needs()) {
-            exact.add(n.key().toStack(n.count()));
-        }
+        List<ItemStack> exact = exactInputs(op.get().needs());
         Optional<MachineHandler.Operation> again = handler.get().resolve(type.get(), exact, selected, level);
         if (again.isEmpty() || again.get().token() != op.get().token()) {
             return null; // the machine needs the items in their places: keep the player's slots, if exact

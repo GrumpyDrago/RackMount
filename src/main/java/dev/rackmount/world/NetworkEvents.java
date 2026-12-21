@@ -113,6 +113,7 @@ public final class NetworkEvents {
         for (NetworkManager manager : NetworkManager.all()) {
             manager.tick(service);
         }
+        dev.rackmount.security.TeamWatch.tick(event.getServer());
         service.endOfTick(start);
         Profiler.tick(event.getServer());
         if (PACE_TESTS) {
@@ -156,5 +157,6 @@ public final class NetworkEvents {
         Profiler.forgetAll();
         RuntimeService.shutdown(event.getServer());
         NetworkManager.forgetAll();
+        dev.rackmount.security.TeamWatch.reset();
     }
 }

@@ -3,6 +3,7 @@ package dev.rackmount.compat.enderio;
 import com.enderio.core.common.recipes.OutputStack;
 import com.enderio.enderio.content.machines.alloy.AlloySmeltingRecipe;
 import com.enderio.enderio.content.machines.sag_mill.SagMillingRecipe;
+import com.enderio.enderio.content.machines.slicer.SlicingRecipe;
 import com.enderio.enderio.content.machines.vat.FermentingRecipe;
 import com.enderio.enderio.api.capacitor.CapacitorData;
 import com.enderio.enderio.api.capacitor.CapacitorModifier;
@@ -27,8 +28,11 @@ import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.item.AxeItem;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.ShearsItem;
+import net.minecraft.world.item.Tiers;
 import net.minecraft.world.item.crafting.RecipeHolder;
 import net.neoforged.neoforge.common.crafting.SizedIngredient;
 import net.neoforged.neoforge.fluids.FluidStack;
@@ -44,6 +48,9 @@ final class EnderIOHandlers {
 
     static final ResourceLocation CAPACITOR = ResourceLocation.fromNamespaceAndPath("enderio", "capacitor");
     static final ResourceLocation GRINDING_BALL = ResourceLocation.fromNamespaceAndPath("enderio", "grinding_ball");
+    /** The Slice'n'Splice's tool slots (Phase 22): tools, not upgrades, so any mod's axe or shears. */
+    static final ResourceLocation AXE = ResourceLocation.fromNamespaceAndPath("enderio", "axe");
+    static final ResourceLocation SHEARS = ResourceLocation.fromNamespaceAndPath("enderio", "shears");
 
     private EnderIOHandlers() {
     }
@@ -432,6 +439,112 @@ final class EnderIOHandlers {
         @Override
         public boolean hasRecipeTime() {
             return true;
+        }
+    }
+
+    /**
+     * Slice'n'Splice (Phase 22): six input slots, each recipe input from its own slot (slot i for
+     * input i, as EnderIO matches them), one item out. A capacitor slot, and an axe and a shears slot
+     * that are part of the machine as in EnderIO: it runs only with both, any mod's (an axe better
+     * than wood, as the Slice'n'Splice takes), and each operation wears both by one (Unbreaking
+     * applies) until they break, also when the rack is lent to a crafting job.
+     */
+    static final class Slicing implements MachineHandler {
+
+        private static final Layout LAYOUT = new Layout(6, 1, List.of(new UpgradeSlot(CAPACITOR, 1),
+                new UpgradeSlot(AXE, 1, true), new UpgradeSlot(SHEARS, 1, true)));
+        private static final int CAP = 0;
+        private static final int AXE_SLOT = 1;
+        private static final int SHEARS_SLOT = 2;
+
+        @Override
+        public Layout layout(ServerType type) {
+            return LAYOUT;
+        }
+
+        @Override
+        public boolean acceptsUpgrade(ServerType type, int slot, ItemStack stack) {
+            return switch (slot) {
+                case CAP -> isCapacitor(stack);
+                case AXE_SLOT -> isAxe(stack);
+                case SHEARS_SLOT -> stack.getItem() instanceof ShearsItem;
+                default -> false;
+            };
+        }
+
+        /** As the Slice'n'Splice's axe slot: any axe but a wooden one. */
+        static boolean isAxe(ItemStack stack) {
+            return stack.getItem() instanceof AxeItem axe && axe.getTier() != Tiers.WOOD;
+        }
+
+        @Override
+        public Upgraded upgrade(ServerType type, Operation op, Upgrades upgrades, boolean lent) {
+            return withCapacitor(op, capacitorLevel(upgrades.slot(CAP)), 1);
+        }
+
+        @Override
+        public int toolOps(ServerType type, Upgrades upgrades) {
+            return Math.min(MachineHandler.toolLife(upgrades.slot(AXE_SLOT)), MachineHandler.toolLife(upgrades.slot(SHEARS_SLOT)));
+        }
+
+        @Override
+        public UpgradeUse wear(ServerType type, int ops, Upgrades upgrades, ServerLevel level) {
+            List<ItemStack> slots = new ArrayList<>(upgrades.slots().stream().map(ItemStack::copy).toList());
+            if (slots.size() <= SHEARS_SLOT) {
+                return null;
+            }
+            for (int i = 0; i < ops; i++) {
+                // As SlicerBlockEntity.consumeInputs: one point each, Unbreaking applies, a broken tool is gone.
+                slots.get(AXE_SLOT).hurtAndBreak(1, level, null, item -> {
+                });
+                slots.get(SHEARS_SLOT).hurtAndBreak(1, level, null, item -> {
+                });
+            }
+            return new UpgradeUse(slots, upgrades.state());
+        }
+
+        @Override
+        public Optional<Operation> resolve(ServerType type, List<ItemStack> inputs, Item selected, ServerLevel level) {
+            // Six places; a pattern's inputs may come shorter, or longer with nothing past the sixth.
+            if (inputs.stream().allMatch(ItemStack::isEmpty) || inputs.stream().skip(6).anyMatch(s -> !s.isEmpty())) {
+                return Optional.empty();
+            }
+            List<ItemStack> one = new ArrayList<>();
+            for (int i = 0; i < 6; i++) {
+                one.add(i < inputs.size() ? inputs.get(i).copyWithCount(Math.min(1, inputs.get(i).getCount())) : ItemStack.EMPTY);
+            }
+            SlicingRecipe.Input input = new SlicingRecipe.Input(one);
+            for (RecipeHolder<?> h : MachineHandlers.recipes(type, SlicingRecipe.class, level)) {
+                SlicingRecipe r = (SlicingRecipe) h.value();
+                if (r.inputs().size() > one.size() || !r.matches(input, level)) {
+                    continue;
+                }
+                ItemStack out = r.output().copy();
+                if (out.isEmpty()) {
+                    continue;
+                }
+                List<Need> needs = new ArrayList<>();
+                for (int i = 0; i < r.inputs().size(); i++) {
+                    if (!one.get(i).isEmpty()) {
+                        needs.add(new Need(ItemKey.of(one.get(i)), 1, i)); // one from each recipe slot
+                    }
+                }
+                if (needs.isEmpty()) {
+                    continue;
+                }
+                return Optional.of(new Operation(MachineHandlers.token(h, needs), needs, List.of(out), type.ticksPerOperation()));
+            }
+            return Optional.empty();
+        }
+
+        @Override
+        public Optional<Integer> slotFor(ServerType type, ItemStack stack, Item selected, ServerLevel level) {
+            return Optional.empty(); // never fed by a Chain: each input has its own place, as the Assembler's grid
+        }
+
+        @Override
+        public boolean hasRecipeTime() {
+            return false;
         }
     }
 }

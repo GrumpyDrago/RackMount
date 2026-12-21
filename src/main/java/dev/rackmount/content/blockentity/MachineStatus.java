@@ -22,7 +22,9 @@ public enum MachineStatus {
     /** The recipe takes a chemical the rack's tank does not have enough of (DESIGN.md §12). */
     NO_CHEMICAL,
     /** The recipe takes a fluid the rack's fluid tank does not have enough of (DESIGN.md §7.3). */
-    NO_FLUID;
+    NO_FLUID,
+    /** The machine's tools (the Slice'n'Splice's axe and shears) are missing or worn out (Phase 22). */
+    NO_TOOLS;
 
     public String key() {
         return name().toLowerCase(java.util.Locale.ROOT);

@@ -56,7 +56,7 @@ public final class SecurityRackMenu extends AbstractContainerMenu {
             addSlot(new Slot(cards, i, 8 + (i % 9) * 18, 18 + (i / 9) * 18) {
                 @Override
                 public boolean mayPlace(ItemStack stack) {
-                    return AccessCardItem.holder(stack).isPresent();
+                    return AccessCardItem.isBound(stack);
                 }
 
                 @Override
@@ -98,7 +98,7 @@ public final class SecurityRackMenu extends AbstractContainerMenu {
         ItemStack original = stack.copy();
         boolean moved = index < SLOTS
                 ? moveItemStackTo(stack, SLOTS, slots.size(), true)
-                : AccessCardItem.holder(stack).isPresent() && moveItemStackTo(stack, 0, SLOTS, false);
+                : AccessCardItem.isBound(stack) && moveItemStackTo(stack, 0, SLOTS, false);
         if (!moved) {
             return ItemStack.EMPTY;
         }

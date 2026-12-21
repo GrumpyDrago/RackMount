@@ -205,14 +205,16 @@ public final class ComputerAccess {
             throw new IllegalStateException("ComputerAccess may only be used on the server thread");
         }
         NetworkManager manager = NetworkManager.get(level);
-        if (!allowed(manager.policyAt(pos), Placers.get(level).placer(pos), permission)) {
+        if (!allowed(level.getServer(), manager.policyAt(pos), Placers.get(level).placer(pos), permission)) {
             throw new Refused("permission denied: " + permission.name().toLowerCase(Locale.ROOT));
         }
         return manager;
     }
 
-    static boolean allowed(SecurityPolicy policy, Optional<UUID> placer, Permission permission) {
-        return !policy.secured() || placer.filter(p -> policy.allows(p, permission)).isPresent();
+    static boolean allowed(net.minecraft.server.MinecraftServer server, SecurityPolicy policy, Optional<UUID> placer,
+            Permission permission) {
+        return !policy.secured() || placer.filter(p -> policy.allows(p, dev.rackmount.security.Teams.keysOf(server, p),
+                permission)).isPresent();
     }
 
     private static NetworkManager.Running running(ServerLevel level, BlockPos pos, Permission permission) {

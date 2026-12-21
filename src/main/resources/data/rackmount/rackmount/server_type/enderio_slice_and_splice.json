@@ -1,0 +1,14 @@
+{
+  "required_mods": [
+    "enderio"
+  ],
+  "machine_item": "enderio:slice_and_splice",
+  "recipe_types": [
+    "enderio:slicing"
+  ],
+  "handler": "rackmount:enderio/slicing",
+  "ticks_per_operation": 200,
+  "energy_per_tick": 40,
+  "idle_energy_per_tick": 10,
+  "tier": 2
+}

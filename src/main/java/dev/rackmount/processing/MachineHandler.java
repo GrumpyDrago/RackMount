@@ -138,20 +138,29 @@ public interface MachineHandler {
     /**
      * An upgrade slot of a machine (DESIGN.md §7.7): what kind of item it takes (also its name in
      * the screen, {@code upgrade.<namespace>.<path>}) and how many.
+     *
+     * @param tool a tool slot (Phase 22, such as the Slice'n'Splice's axe and shears): it takes any
+     *             mod's item the handler accepts, as the machine does. Tools are not upgrades, so
+     *             hard rule 12 does not apply to them; they wear by use ({@link #wear}).
      */
-    record UpgradeSlot(net.minecraft.resources.ResourceLocation kind, int max) {
+    record UpgradeSlot(net.minecraft.resources.ResourceLocation kind, int max, boolean tool) {
         public UpgradeSlot {
             max = Math.max(1, Math.min(64, max));
         }
 
+        public UpgradeSlot(net.minecraft.resources.ResourceLocation kind, int max) {
+            this(kind, max, false);
+        }
+
         /**
-         * Whether {@code stack} is the slot's own mod's item: its id has the kind's namespace (DESIGN.md
-         * §7.7, hard rule 12). Checked for every slot, above each handler's own test, so one mod's
-         * upgrades never act on another mod's Machine Server.
+         * Whether {@code stack} may go in the slot at all: an upgrade slot takes only its own mod's
+         * items (the item id has the kind's namespace; DESIGN.md §7.7, hard rule 12), a tool slot any
+         * mod's. Checked for every slot, above each handler's own test, so one mod's upgrades never
+         * act on another mod's Machine Server.
          */
         public boolean ownMod(ItemStack stack) {
-            return !stack.isEmpty()
-                    && net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).getNamespace().equals(kind.getNamespace());
+            return !stack.isEmpty() && (tool
+                    || net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).getNamespace().equals(kind.getNamespace()));
         }
     }
 
@@ -229,6 +238,7 @@ public interface MachineHandler {
                         net.minecraft.network.codec.StreamCodec.composite(
                                 net.minecraft.resources.ResourceLocation.STREAM_CODEC, UpgradeSlot::kind,
                                 net.minecraft.network.codec.ByteBufCodecs.VAR_INT, UpgradeSlot::max,
+                                net.minecraft.network.codec.ByteBufCodecs.BOOL, UpgradeSlot::tool,
                                 UpgradeSlot::new).apply(net.minecraft.network.codec.ByteBufCodecs.list(MAX_UPGRADES)),
                         Layout::upgrades,
                         net.minecraft.network.codec.ByteBufCodecs.VAR_INT, Layout::lanes,
@@ -245,6 +255,9 @@ public interface MachineHandler {
                 net.minecraft.nbt.CompoundTag t = new net.minecraft.nbt.CompoundTag();
                 t.putString("kind", u.kind().toString());
                 t.putInt("max", u.max());
+                if (u.tool()) {
+                    t.putBoolean("tool", true);
+                }
                 list.add(t);
             }
             tag.put("upgrades", list);
@@ -261,7 +274,7 @@ public interface MachineHandler {
                     if (kind == null) {
                         return fallback;
                     }
-                    ups.add(new UpgradeSlot(kind, list.getCompound(i).getInt("max")));
+                    ups.add(new UpgradeSlot(kind, list.getCompound(i).getInt("max"), list.getCompound(i).getBoolean("tool")));
                 }
                 int lanes = tag.contains("lanes") ? tag.getInt("lanes") : 1;
                 return new Layout(tag.getInt("inputs"), tag.getInt("outputs"), ups, lanes, tag.getInt("shared_inputs"));
@@ -340,6 +353,36 @@ public interface MachineHandler {
      */
     default UpgradeUse finished(ServerType type, Operation op, int ops, Upgrades upgrades) {
         return null;
+    }
+
+    /**
+     * How many operations the rack's tools allow now (Phase 22): 0 stops the rack (own and lent
+     * operations alike; status "needs tools"), and a batch is never longer. A tool counts for as many
+     * operations as it has durability left (Unbreaking may make it last longer). Handlers without
+     * tools allow any number.
+     */
+    default int toolOps(ServerType type, Upgrades upgrades) {
+        return Integer.MAX_VALUE;
+    }
+
+    /**
+     * {@code ops} operations ran, of the rack's own slots or lent to a crafting job: what the tools
+     * become (each wears as the machine wears it), or null for no change. Main thread, in the same
+     * step as the operations' items.
+     */
+    default UpgradeUse wear(ServerType type, int ops, Upgrades upgrades, ServerLevel level) {
+        return null;
+    }
+
+    /** Operations {@code stack}, a damageable tool, has left before it breaks (any number if it cannot break). */
+    static int toolLife(ItemStack stack) {
+        if (stack.isEmpty()) {
+            return 0;
+        }
+        if (!stack.isDamageableItem()) {
+            return Integer.MAX_VALUE;
+        }
+        return Math.max(0, stack.getMaxDamage() - stack.getDamageValue());
     }
 
     /**

@@ -65,6 +65,7 @@ public final class RackmountConfig {
     public static final ModConfigSpec.IntValue ACCESS_POINT_PORTS;
     public static final ModConfigSpec.LongValue ACCESS_POINT_IDLE;
     public static final ModConfigSpec.IntValue ACCESS_POINT_RANGE;
+    public static final ModConfigSpec.IntValue TEAM_RECHECK_TICKS;
     public static final ModConfigSpec.BooleanValue OPS_BYPASS_SECURITY;
     public static final ModConfigSpec.BooleanValue ALLOW_FAKE_PLAYER_BUILD;
     public static final ModConfigSpec.LongValue INTERFACE_ADAPTER_IDLE;
@@ -375,6 +376,10 @@ public final class RackmountConfig {
         ACCESS_POINT_RANGE = b
                 .comment("Range of an Access Point Rack for Wireless Terminals (blocks, same dimension).")
                 .defineInRange("accessPointRange", 64, 1, 100_000);
+        TEAM_RECHECK_TICKS = b
+                .comment("Ticks between checks for team changes (FTB Teams, Open Parties and Claims). Permissions follow",
+                        "team changes at once; this only re-judges BUILD for blocks already placed.")
+                .defineInRange("teamRecheckTicks", 100, 1, 72_000);
         b.pop();
 
         b.comment("Interface Adapters (DESIGN.md section 14.3)").push("interfaces");

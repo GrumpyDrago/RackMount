@@ -50,6 +50,12 @@ public final class RackmountDataComponents {
                             .networkSynchronized(dev.rackmount.security.CardHolder.STREAM_CODEC));
 
     /** Access Card: permission mask ({@code dev.rackmount.core.security.Permission#bit}). */
+    /** The team a Team Access Card is bound to (Phase 21). */
+    public static final DeferredHolder<DataComponentType<?>, DataComponentType<dev.rackmount.security.TeamRef>> CARD_TEAM =
+            COMPONENTS.registerComponentType("card_team",
+                    b -> b.persistent(dev.rackmount.security.TeamRef.CODEC)
+                            .networkSynchronized(dev.rackmount.security.TeamRef.STREAM_CODEC));
+
     public static final DeferredHolder<DataComponentType<?>, DataComponentType<Integer>> CARD_PERMISSIONS =
             COMPONENTS.registerComponentType("card_permissions",
                     b -> b.persistent(com.mojang.serialization.Codec.INT).networkSynchronized(

@@ -50,7 +50,7 @@ public final class EnderIOGameTests {
     private static final String NS = Rackmount.MOD_ID;
     private static final BlockPos CONTROLLER = new BlockPos(1, 1, 1);
     private static final BlockPos STORAGE = new BlockPos(1, 1, 2);
-    private static final BlockPos RACK = new BlockPos(2, 1, 1);
+    static final BlockPos RACK = new BlockPos(2, 1, 1);
     private static final FluidKey WATER = FluidKey.of(new FluidStack(Fluids.WATER, 1));
 
     private EnderIOGameTests() {
@@ -58,7 +58,7 @@ public final class EnderIOGameTests {
 
     // ---- helpers ---------------------------------------------------------------------------------
 
-    private static Item eio(String path) {
+    static Item eio(String path) {
         Item item = BuiltInRegistries.ITEM.get(ResourceLocation.fromNamespaceAndPath("enderio", path));
         if (item == Items.AIR) {
             throw new GameTestAssertException("no item enderio:" + path);
@@ -66,12 +66,12 @@ public final class EnderIOGameTests {
         return item;
     }
 
-    private static ServerType type(String name) {
+    static ServerType type(String name) {
         return ServerTypes.get(ResourceLocation.fromNamespaceAndPath(NS, "enderio_" + name))
                 .orElseThrow(() -> new GameTestAssertException("no server type enderio_" + name));
     }
 
-    private static MachineHandler.Operation resolve(GameTestHelper h, String name, ItemStack... inputs) {
+    static MachineHandler.Operation resolve(GameTestHelper h, String name, ItemStack... inputs) {
         ServerType type = type(name);
         return MachineHandlers.get(type.handler()).orElseThrow()
                 .resolve(type, List.of(inputs), null, h.getLevel(), MachineHandler.Chemicals.NONE, MachineHandler.Fluids.NONE)
@@ -79,7 +79,7 @@ public final class EnderIOGameTests {
     }
 
     /** Controller, a Storage Rack (item and fluid servers) and a Machine Rack, powered every tick. */
-    private static void build(GameTestHelper h) {
+    static void build(GameTestHelper h) {
         h.setBlock(CONTROLLER, RackmountBlocks.CONTROLLER.get());
         h.setBlock(STORAGE, RackmountBlocks.STORAGE_RACK.get());
         h.setBlock(RACK, RackmountBlocks.MACHINE_RACK.get());
@@ -89,7 +89,7 @@ public final class EnderIOGameTests {
         storage.slots().setItem(1, new ItemStack(RackmountItems.STORAGE_SERVERS.get(4).get()));
     }
 
-    private static void ready(GameTestHelper h) {
+    static void ready(GameTestHelper h) {
         h.assertTrue(NetworkManager.get(h.getLevel()).power(h.absolutePos(CONTROLLER)).map(p -> p.online()).orElse(false),
                 "network not online yet");
         StorageRackBlockEntity storage = h.getBlockEntity(STORAGE);
@@ -97,7 +97,7 @@ public final class EnderIOGameTests {
                 "storage not mounted");
     }
 
-    private static void install(GameTestHelper h, String name, ItemStack... inputs) {
+    static void install(GameTestHelper h, String name, ItemStack... inputs) {
         MachineRackBlockEntity rack = rack(h);
         rack.slots().setItem(MachineRackBlockEntity.SERVER,
                 MachineServerItem.of(RackmountItems.MACHINE_SERVER.get(), ResourceLocation.fromNamespaceAndPath(NS, "enderio_" + name)));
@@ -106,11 +106,11 @@ public final class EnderIOGameTests {
         }
     }
 
-    private static MachineRackBlockEntity rack(GameTestHelper h) {
+    static MachineRackBlockEntity rack(GameTestHelper h) {
         return h.getBlockEntity(RACK);
     }
 
-    private static int count(GameTestHelper h, Item item) {
+    static int count(GameTestHelper h, Item item) {
         int n = 0;
         Container c = rack(h).slots();
         for (int i = MachineRackBlockEntity.FIRST_INPUT; i < MachineRackBlockEntity.SLOTS; i++) {
@@ -250,7 +250,7 @@ public final class EnderIOGameTests {
 
     // ---- slots and upgrades (DESIGN.md §7.6, §7.7) ------------------------------------------------------
 
-    private static MachineHandler.Upgrades upgrades(ItemStack... slots) {
+    static MachineHandler.Upgrades upgrades(ItemStack... slots) {
         return new MachineHandler.Upgrades(List.of(slots), new net.minecraft.nbt.CompoundTag());
     }
 

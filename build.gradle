@@ -77,6 +77,11 @@ repositories {
         url = 'https://maven.rover656.dev/releases'
         content { includeGroup 'com.enderio' }
     }
+    // FTB Teams and FTB Library (optional compat, Phase 21).
+    maven {
+        url = 'https://maven.ftb.dev/releases'
+        content { includeGroup 'dev.ftb.mods' }
+    }
     // Curios (optional compat, Phase 20).
     maven {
         url = 'https://maven.theillusivec4.top/'
@@ -143,6 +148,21 @@ dependencies {
     compileOnly "top.theillusivec4.curios:curios-neoforge:${curios_version}:api"
     if (withCompat) {
         runtimeOnly "top.theillusivec4.curios:curios-neoforge:${curios_version}"
+    }
+
+    // Team-based security (Phase 21): compat/ftbteams and compat/openpartiesandclaims compile against
+    // the mods (FTB Teams' full jar: its GameTests use PartyTeam to join and leave parties). Dev runs
+    // and GameTests load FTB Teams with its dependencies unless -PwithoutCompat. Open Parties and
+    // Claims cannot start in a GameTest server (it reads the server's profile cache, which a GameTest
+    // server lacks), so no run loads it: to try it, put its jar in run/mods for a client or server
+    // run, and run OpenPartiesGameTests there with /test (DESIGN.md §12).
+    compileOnly("dev.ftb.mods:ftb-teams-neoforge:${ftbteams_version}") { transitive = false }
+    compileOnly("dev.ftb.mods:ftb-library-neoforge:${ftblibrary_version}") { transitive = false }
+    compileOnly "maven.modrinth:open-parties-and-claims:${opac_version}"
+    if (withCompat) {
+        runtimeOnly("dev.ftb.mods:ftb-teams-neoforge:${ftbteams_version}") { transitive = false }
+        runtimeOnly("dev.ftb.mods:ftb-library-neoforge:${ftblibrary_version}") { transitive = false }
+        runtimeOnly "maven.modrinth:architectury-api:${architectury_version}"
     }
 
     // The benchmark builds real Mekanism, AE2 and Refined Storage setups: full mods, benchmark only.
@@ -264,6 +284,8 @@ var generateModMetadata = tasks.register('generateModMetadata', ProcessResources
             enderio_version_range  : enderio_version_range,
             guideme_version_range  : guideme_version_range,
             curios_version_range   : curios_version_range,
+            ftbteams_version_range : ftbteams_version_range,
+            opac_version_range     : opac_version_range,
     ]
     inputs.properties replaceProperties
     expand replaceProperties

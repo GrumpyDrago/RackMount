@@ -72,6 +72,14 @@ public final class SecurityMemory extends SavedData {
                 grants.add(g);
             });
             t.put("grants", grants);
+            ListTag teams = new ListTag();
+            e.policy().teamGrants().forEach((team, mask) -> {
+                CompoundTag g = new CompoundTag();
+                g.putString("team", team);
+                g.putInt("mask", mask);
+                teams.add(g);
+            });
+            t.put("team_grants", teams); // Phase 21; absent in older saves
             list.add(t);
         });
         tag.put("networks", list);
@@ -89,10 +97,17 @@ public final class SecurityMemory extends SavedData {
                     grants.merge(gt.getUUID("player"), gt.getInt("mask"), (a, b) -> a | b);
                 }
             }
+            Map<String, Integer> teams = new HashMap<>();
+            for (Tag g : t.getList("team_grants", Tag.TAG_COMPOUND)) {
+                CompoundTag gt = (CompoundTag) g;
+                if (!gt.getString("team").isEmpty()) {
+                    teams.merge(gt.getString("team"), gt.getInt("mask"), (a, b) -> a | b);
+                }
+            }
             Optional<UUID> owner = t.hasUUID("owner") ? Optional.of(t.getUUID("owner")) : Optional.empty();
             // Only secured rules are ever remembered (a network without a Security Rack has none).
             data.byController.put(t.getLong("controller"), new Entry(BlockPos.of(t.getLong("rack")), t.getLong("added_at"),
-                    new SecurityPolicy(true, owner, grants)));
+                    new SecurityPolicy(true, owner, grants, teams)));
         }
         return data;
     }

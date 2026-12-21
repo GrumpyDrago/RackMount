@@ -71,7 +71,7 @@ public final class SecurityRackScreen extends AbstractContainerScreen<SecurityRa
 
     private void refresh() {
         ItemStack card = selected >= 0 ? menu.slots.get(selected).getItem() : ItemStack.EMPTY;
-        if (AccessCardItem.holder(card).isEmpty()) {
+        if (!AccessCardItem.isBound(card)) {
             selected = -1;
         }
         int mask = selected >= 0 ? AccessCardItem.permissions(card) : 0;

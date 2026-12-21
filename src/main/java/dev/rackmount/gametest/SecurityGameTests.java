@@ -74,7 +74,7 @@ public final class SecurityGameTests {
                 new ItemStack(RackmountItems.STORAGE_SERVERS.get(0).get()));
     }
 
-    private static NetworkManager manager(GameTestHelper h) {
+    public static NetworkManager manager(GameTestHelper h) {
         return NetworkManager.get(h.getLevel());
     }
 
@@ -277,12 +277,12 @@ public final class SecurityGameTests {
                 .thenSucceed();
     }
 
-    private static void place(GameTestHelper h, BlockPos pos, net.minecraft.world.level.block.Block block, ServerPlayer by) {
+    public static void place(GameTestHelper h, BlockPos pos, net.minecraft.world.level.block.Block block, ServerPlayer by) {
         h.setBlock(pos, block);
         manager(h).placedBy(h.absolutePos(pos), by); // as the place event does
     }
 
-    private static void disconnected(GameTestHelper h, BlockPos pos) {
+    public static void disconnected(GameTestHelper h, BlockPos pos) {
         h.assertTrue(manager(h).isUnauthorized(h.absolutePos(pos)), pos + " is not marked unauthorized");
         h.assertTrue(manager(h).networkAt(h.absolutePos(pos)).isEmpty(), pos + " is in a network");
         if (h.getBlockState(pos).hasProperty(RackStatus.PROPERTY)) {
