@@ -162,4 +162,60 @@ class MachinesTest {
         assertEquals(0, m.size());
         assertTrue(m.draws().isEmpty());
     }
+
+    // ---- lanes (factories, DESIGN.md §7.8) ---------------------------------------------------------
+
+    private static Machines.Work lanes(long version, Machines.Lane... lanes) {
+        return new Machines.Work(version, List.of(lanes), 8, 20);
+    }
+
+    @Test
+    void lanesRunSideBySideAndReportEachLane() {
+        Machines<String> m = new Machines<>();
+        m.add(RACK, 8, false);
+        m.setWork(RACK, lanes(1, new Machines.Lane(5, 10, 64), new Machines.Lane(6, 20, 64), new Machines.Lane(0, 1, 0)));
+        List<Machines.Completion<String>> out = new ArrayList<>();
+        assertEquals(3, run(m, 20, out)); // lane 0 twice, lane 1 once, lane 2 waits
+        assertEquals(2, out.stream().filter(c -> c.lane() == 0 && c.token() == 5).mapToInt(Machines.Completion::ops).sum());
+        assertEquals(1, out.stream().filter(c -> c.lane() == 1 && c.token() == 6).mapToInt(Machines.Completion::ops).sum());
+        assertTrue(out.stream().noneMatch(c -> c.lane() == 2));
+    }
+
+    @Test
+    void drawCountsRunningLanes() {
+        Machines<String> m = new Machines<>();
+        m.add(RACK, 8, false);
+        m.setWork(RACK, lanes(1, new Machines.Lane(1, 10, 64), new Machines.Lane(2, 10, 64), new Machines.Lane(0, 1, 0)));
+        assertEquals(8 + 2 * 20, m.draws().get(RACK));
+        m.setWork(RACK, lanes(2, new Machines.Lane(1, 10, 0), new Machines.Lane(2, 10, 0), new Machines.Lane(0, 1, 0)));
+        assertEquals(8, m.draws().get(RACK));
+    }
+
+    @Test
+    void eachLaneKeepsItsProgressWhileItsRecipeStays() {
+        Machines<String> m = new Machines<>();
+        m.add(RACK, 8, false);
+        m.setWork(RACK, lanes(1, new Machines.Lane(1, 10, 64), new Machines.Lane(2, 10, 64)));
+        List<Machines.Completion<String>> out = new ArrayList<>();
+        run(m, 6, out);
+        // Lane 1 changes its recipe: it starts over, lane 0 carries on.
+        m.setWork(RACK, lanes(2, new Machines.Lane(1, 10, 64), new Machines.Lane(3, 10, 64)));
+        run(m, 4, out);
+        assertEquals(1, out.stream().filter(c -> c.lane() == 0).count());
+        assertEquals(0, out.stream().filter(c -> c.lane() == 1).count());
+        assertEquals(List.of(0.0, 0.4), m.views().get(RACK).lanes());
+        run(m, 6, out);
+        assertEquals(1, out.stream().filter(c -> c.lane() == 1 && c.token() == 3).count());
+    }
+
+    @Test
+    void aFullLaneStopsAloneAndTheRackStaysRunning() {
+        Machines<String> m = new Machines<>();
+        m.add(RACK, 8, false);
+        m.setWork(RACK, lanes(1, new Machines.Lane(1, 5, 1), new Machines.Lane(2, 5, 64)));
+        List<Machines.Completion<String>> out = new ArrayList<>();
+        assertEquals(1 + 4, run(m, 20, out));
+        assertEquals(Machines.Status.RUNNING, m.views().get(RACK).status());
+        assertEquals(8 + 20, m.draws().get(RACK)); // only lane 1 still draws
+    }
 }

@@ -128,7 +128,7 @@ public final class GroupEditor {
         }
         if (g.isEmpty()) {
             ResourceLocation a = type(from);
-            boolean same = a != null && a.equals(type(to));
+            boolean same = a != null && dev.rackmount.data.ServerType.parallelKey(a).equals(dev.rackmount.data.ServerType.parallelKey(type(to)));
             MachineGroup<BlockPos, ItemKey> created = create("", same ? MachineGroup.Mode.PARALLEL : MachineGroup.Mode.CHAIN);
             Optional<Component> error = same
                     ? update(created.id(), x -> x.withMember(from.immutable()).withMember(to.immutable()))
@@ -154,7 +154,7 @@ public final class GroupEditor {
                 return Optional.of(Component.translatable("message.rackmount.group.in_other_group"));
             }
         }
-        Set<MachineGroup.Problem> problems = next.problems(this::type, RackmountConfig.MAX_GROUP_SIZE.get());
+        Set<MachineGroup.Problem> problems = next.problems(p -> dev.rackmount.data.ServerType.parallelKey(type(p)), RackmountConfig.MAX_GROUP_SIZE.get());
         if (!problems.isEmpty()) {
             MachineGroup.Problem p = problems.iterator().next();
             return Optional.of(Component.translatable("message.rackmount.group.problem."

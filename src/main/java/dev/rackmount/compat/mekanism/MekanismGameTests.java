@@ -611,7 +611,10 @@ public final class MekanismGameTests {
         ResourceLocation enricher = ResourceLocation.fromNamespaceAndPath(Rackmount.MOD_ID, "mekanism_enrichment_chamber");
         List<ResourceLocation> byType = TerminalMenu.typesFor(all, Optional.of(ResourceLocation.fromNamespaceAndPath("mekanism", "crushing")),
                 List.of());
-        h.assertTrue(byType.equals(List.of(crusher)), "crushing picks " + byType);
+        // The plain Crusher first; the crushing factories run its patterns too (DESIGN.md §7.8).
+        h.assertTrue(byType.size() == 5 && byType.get(0).equals(crusher)
+                && byType.contains(ResourceLocation.fromNamespaceAndPath(Rackmount.MOD_ID, "mekanism_ultimate_crushing_factory")),
+                "crushing picks " + byType);
         List<ResourceLocation> byMachine = TerminalMenu.typesFor(all, Optional.empty(),
                 List.of(ResourceLocation.fromNamespaceAndPath("mekanism", "enrichment_chamber")));
         h.assertTrue(byMachine.equals(List.of(enricher)), "the enrichment chamber picks " + byMachine);

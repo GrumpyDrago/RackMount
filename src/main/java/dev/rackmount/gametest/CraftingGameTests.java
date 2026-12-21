@@ -59,12 +59,12 @@ import net.neoforged.neoforge.network.payload.AdvancedOpenScreenPayload;
 @PrefixGameTestTemplate(false)
 public final class CraftingGameTests {
 
-    static final BlockPos CONTROLLER = new BlockPos(1, 1, 1);
+    public static final BlockPos CONTROLLER = new BlockPos(1, 1, 1);
     static final BlockPos STORAGE = CONTROLLER.east(1);
     static final BlockPos PATTERNS = CONTROLLER.east(2);
     static final BlockPos COMPUTE = CONTROLLER.east(3);
     static final BlockPos ASSEMBLER = CONTROLLER.east(4);
-    static final BlockPos FURNACE = CONTROLLER.east(5);
+    public static final BlockPos FURNACE = CONTROLLER.east(5);
     static final BlockPos TERMINAL = CONTROLLER.above(); // stays connected when a rack in the row goes
     private static final ResourceLocation FURNACE_TYPE = ResourceLocation.fromNamespaceAndPath(Rackmount.MOD_ID, "furnace");
     private static final ResourceLocation ASSEMBLER_TYPE = ResourceLocation.fromNamespaceAndPath(Rackmount.MOD_ID, "assembler");
@@ -74,7 +74,7 @@ public final class CraftingGameTests {
 
     // ---- helpers ---------------------------------------------------------------------------------
 
-    static void build(GameTestHelper h, boolean compute) {
+    public static void build(GameTestHelper h, boolean compute) {
         h.setBlock(CONTROLLER, RackmountBlocks.CONTROLLER.get());
         h.setBlock(STORAGE, RackmountBlocks.STORAGE_RACK.get());
         h.setBlock(PATTERNS, RackmountBlocks.PATTERN_RACK.get());
@@ -96,11 +96,11 @@ public final class CraftingGameTests {
                 MachineServerItem.of(RackmountItems.MACHINE_SERVER.get(), FURNACE_TYPE));
     }
 
-    static MachineRackBlockEntity machine(GameTestHelper h, BlockPos pos) {
+    public static MachineRackBlockEntity machine(GameTestHelper h, BlockPos pos) {
         return h.getBlockEntity(pos);
     }
 
-    static void addPatterns(GameTestHelper h, EncodedPattern... patterns) {
+    public static void addPatterns(GameTestHelper h, EncodedPattern... patterns) {
         PatternRackBlockEntity rack = h.getBlockEntity(PATTERNS);
         for (int i = 0; i < patterns.length; i++) {
             rack.slots().setItem(i, EncodedPatternItem.of(RackmountItems.ENCODED_PATTERN.get(), patterns[i]));
@@ -149,7 +149,7 @@ public final class CraftingGameTests {
         return CraftingJobs.get(h.getLevel().getServer()).jobs(networkKey(h));
     }
 
-    static void ready(GameTestHelper h) {
+    public static void ready(GameTestHelper h) {
         h.assertTrue(NetworkManager.get(h.getLevel()).power(h.absolutePos(CONTROLLER)).map(p -> p.online()).orElse(false),
                 "network not online yet");
         h.assertTrue(NetworkManager.get(h.getLevel()).machineCount(h.absolutePos(CONTROLLER)).orElse(0) == 2,
@@ -171,7 +171,7 @@ public final class CraftingGameTests {
         tx.commit();
     }
 
-    static void expectStored(GameTestHelper h, StorageGameTests.Probe<Map<ItemKey, Long>> probe, Map<Item, Long> expected) {
+    public static void expectStored(GameTestHelper h, StorageGameTests.Probe<Map<ItemKey, Long>> probe, Map<Item, Long> expected) {
         Map<ItemKey, Long> want = new LinkedHashMap<>();
         expected.forEach((item, n) -> {
             if (n > 0) {
@@ -193,7 +193,7 @@ public final class CraftingGameTests {
         return p;
     }
 
-    private static void removePlayer(GameTestHelper h, ServerPlayer p) {
+    public static void removePlayer(GameTestHelper h, ServerPlayer p) {
         if (p != null) {
             p.closeContainer();
             h.getLevel().getServer().getPlayerList().remove(p);
@@ -215,7 +215,7 @@ public final class CraftingGameTests {
         return jobs.get(0);
     }
 
-    static void noJobs(GameTestHelper h) {
+    public static void noJobs(GameTestHelper h) {
         List<CraftingJobs.Entry> left = jobs(h);
         h.assertTrue(left.isEmpty(), "jobs left: " + left.stream().map(e -> "#" + e.job().id() + " cancelled="
                 + e.job().cancelled() + " finished=" + e.job().finished() + " batches=" + e.job().claimIds()
@@ -223,16 +223,16 @@ public final class CraftingGameTests {
     }
 
     /** A test's mutable state across steps. */
-    private static final class State {
-        ServerPlayer player;
-        TerminalSession session;
-        final StorageGameTests.Probe<Map<ItemKey, Long>> probe = new StorageGameTests.Probe<>();
+    public static final class State {
+        public ServerPlayer player;
+        public TerminalSession session;
+        public final StorageGameTests.Probe<Map<ItemKey, Long>> probe = new StorageGameTests.Probe<>();
         CompletableFuture<Boolean> stored;
         long until;
     }
 
     /** Builds, stores {@code items}, opens a Terminal, requests {@code amount} of {@code target}. */
-    private static net.minecraft.gametest.framework.GameTestSequence requestCraft(GameTestHelper h, State st, Map<Item, Long> items,
+    public static net.minecraft.gametest.framework.GameTestSequence requestCraft(GameTestHelper h, State st, Map<Item, Long> items,
                                                                                  Item target, int amount) {
         return h.startSequence()
                 .thenWaitUntil(() -> ready(h))
@@ -249,7 +249,7 @@ public final class CraftingGameTests {
                 .thenWaitUntil(() -> plan(st.session));
     }
 
-    private static void start(GameTestHelper h, State st) {
+    public static void start(GameTestHelper h, State st) {
         CraftPlan<ItemKey, EncodedPattern> plan = plan(st.session);
         h.assertTrue(plan.status() == CraftPlan.Status.OK, "plan is " + plan.status() + ", missing " + plan.missing()
                 + " " + plan.missingTargets());

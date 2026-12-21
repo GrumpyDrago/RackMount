@@ -23,23 +23,41 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
     private static final int ARROW_X = 100;
 
     private Button sleepButton;
+    private Button sortButton;
+    private final MachineRackMenu.Geometry geometry;
+    private final boolean factory;
+    /** Where the tank gauges sit: by the arrow, or (factories) under the server column. */
+    private final int gaugeX;
+    private final int gaugeY;
 
     public MachineRackScreen(MachineRackMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
-        imageWidth = MachineRackMenu.WIDTH;
-        imageHeight = 166;
-        inventoryLabelY = imageHeight - 94;
-        inventoryLabelX = MachineRackMenu.INVENTORY_X;
+        geometry = MachineRackMenu.geometry(menu.layout());
+        factory = menu.layout().isFactory();
+        imageWidth = geometry.width();
+        imageHeight = geometry.height();
+        inventoryLabelY = geometry.inventoryY() - 11;
+        inventoryLabelX = geometry.inventoryX();
+        gaugeX = factory ? 8 : ARROW_X;
+        gaugeY = factory ? 41 + menu.layout().sharedInputs() * 18 : 33;
     }
 
     @Override
     protected void init() {
         super.init();
+        int buttonY = factory ? geometry.inventoryY() - 46 : 60;
         sleepButton = addRenderableWidget(Button.builder(sleepLabel(), b -> click(MachineRackMenu.BUTTON_SLEEP))
-                .bounds(leftPos + 8, topPos + 60, 30, 14)
+                .bounds(leftPos + 6, topPos + buttonY, 32, 14)
                 .tooltip(net.minecraft.client.gui.components.Tooltip.create(
                         Component.translatable("gui.rackmount.machine.sleep.tooltip")))
                 .build());
+        if (factory) {
+            sortButton = addRenderableWidget(Button.builder(sortLabel(), b -> click(MachineRackMenu.BUTTON_SORT))
+                    .bounds(leftPos + 6, topPos + buttonY + 16, 32, 14)
+                    .tooltip(net.minecraft.client.gui.components.Tooltip.create(
+                            Component.translatable("gui.rackmount.machine.sort.tooltip")))
+                    .build());
+        }
         if (choosesOutput()) {
             addRenderableWidget(Button.builder(Component.literal("<"), b -> click(MachineRackMenu.BUTTON_PREVIOUS))
                     .bounds(leftPos + 165, topPos + 46, 12, 14).build());
@@ -50,7 +68,21 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
 
     /** The chosen-output column: for layouts without upgrades and with one input and output (stonecutter). */
     private boolean choosesOutput() {
-        return menu.layout().upgrades().isEmpty() && menu.layout().inputs() == 1 && menu.layout().outputs() == 1;
+        return !factory && menu.layout().upgrades().isEmpty() && menu.layout().inputs() == 1 && menu.layout().outputs() == 1;
+    }
+
+    /** The chemical gauge: under the arrow, or first in a factory's left column. */
+    private int chemicalOffset() {
+        return factory ? 0 : 17;
+    }
+
+    /** The fluid gauges: above and below the arrow, or under the chemical gauge in a factory. */
+    private int fluidOffset(boolean out) {
+        return factory ? (out ? 12 : 6) : (out ? 24 : 0);
+    }
+
+    private Component sortLabel() {
+        return Component.translatable(menu.autoSort() ? "gui.rackmount.machine.sort_on" : "gui.rackmount.machine.sort_off");
     }
 
     private Component sleepLabel() {
@@ -67,6 +99,9 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
         if (sleepButton != null) {
             sleepButton.setMessage(sleepLabel());
         }
+        if (sortButton != null) {
+            sortButton.setMessage(sortLabel());
+        }
     }
 
     @Override
@@ -76,22 +111,32 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
             Slot slot = menu.slots.get(i);
             Panels.slot(g, leftPos + slot.x - 1, topPos + slot.y - 1);
         }
-        // Progress arrow between inputs and outputs.
-        int ax = leftPos + ARROW_X;
-        int ay = topPos + 40;
-        g.fill(ax, ay, ax + 24, ay + 6, 0xFF8B8B8B);
-        g.fill(ax, ay, ax + Math.round(24 * menu.progress()), ay + 6, statusColor(menu.status()));
-        // Chemical tank (Mekanism machines): a gauge under the arrow, tinted like the chemical.
+        if (factory) {
+            // A progress bar under each lane's inputs.
+            int by = topPos + MachineRackMenu.laneOutputY(menu.layout()) - 7;
+            for (int lane = 0; lane < menu.layout().lanes(); lane++) {
+                int bx = leftPos + MachineRackMenu.LANES_X + lane * 18;
+                g.fill(bx, by, bx + 16, by + 4, 0xFF8B8B8B);
+                g.fill(bx, by, bx + Math.round(16 * menu.laneProgress(lane)), by + 4, statusColor(menu.status()));
+            }
+        } else {
+            // Progress arrow between inputs and outputs.
+            int ax = leftPos + ARROW_X;
+            int ay = topPos + 40;
+            g.fill(ax, ay, ax + 24, ay + 6, 0xFF8B8B8B);
+            g.fill(ax, ay, ax + Math.round(24 * menu.progress()), ay + 6, statusColor(menu.status()));
+        }
+        // Chemical tank (Mekanism machines): a gauge tinted like the chemical.
         menu.tankChemical().ifPresent(k -> {
-            int tx = leftPos + ARROW_X;
-            int ty = topPos + 50;
+            int tx = leftPos + gaugeX;
+            int ty = topPos + gaugeY + chemicalOffset();
             int tint = dev.rackmount.storage.ChemicalBridge.get().tint(k) | 0xFF000000;
             g.fill(tx, ty, tx + 24, ty + 4, 0xFF555555);
             g.fill(tx, ty, tx + Math.max(1, Math.round(24 * menu.tankFill())), ty + 4, tint);
         });
         // Fluid tanks: what recipes take above the arrow, what they give below it.
-        fluidGauge(g, false, leftPos + ARROW_X, topPos + 33);
-        fluidGauge(g, true, leftPos + ARROW_X, topPos + 57);
+        fluidGauge(g, false, leftPos + gaugeX, topPos + gaugeY + fluidOffset(false));
+        fluidGauge(g, true, leftPos + gaugeX, topPos + gaugeY + fluidOffset(true));
         // Chosen output (stonecutter).
         if (choosesOutput()) {
             Panels.slot(g, leftPos + MachineRackMenu.UPGRADE_X - 1, topPos + 25);
@@ -100,7 +145,7 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
                 g.renderItem(new ItemStack(selected), leftPos + MachineRackMenu.UPGRADE_X, topPos + 26);
             }
         }
-        Panels.playerInventory(g, leftPos + MachineRackMenu.INVENTORY_X, topPos + 84);
+        Panels.playerInventory(g, leftPos + geometry.inventoryX(), topPos + geometry.inventoryY());
     }
 
     @Override
@@ -109,7 +154,7 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
         MachineStatus status = menu.status();
         Component text = Component.translatable("gui.rackmount.machine.status." + status.key());
         g.drawString(font, text, imageWidth - 8 - font.width(text), 6, statusColor(status), false);
-        if (menu.groupId() >= 0) {
+        if (menu.groupId() >= 0 && !factory) {
             g.drawString(font, Component.translatable("gui.rackmount.machine.group", menu.groupId()), 128, 66,
                     Panels.TEXT, false);
         }
@@ -123,7 +168,7 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
         super.render(g, mouseX, mouseY, partialTick);
         renderTooltip(g, mouseX, mouseY);
         // An empty upgrade slot says what it takes.
-        int firstUpgrade = 1 + menu.layout().inputs() + menu.layout().outputs();
+        int firstUpgrade = 1 + menu.layout().inputSlots() + menu.layout().outputSlots();
         for (int i = 0; i < menu.layout().upgrades().size(); i++) {
             Slot slot = menu.slots.get(firstUpgrade + i);
             if (!slot.hasItem() && menu.getCarried().isEmpty() && isHovering(slot.x, slot.y, 16, 16, mouseX, mouseY)) {
@@ -133,8 +178,8 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
                         menu.layout().upgrades().get(i).max()), mouseX, mouseY);
             }
         }
-        if (menu.tankChemical().isPresent() && mouseX >= leftPos + ARROW_X - 2 && mouseX < leftPos + ARROW_X + 26
-                && mouseY >= topPos + 48 && mouseY < topPos + 56) {
+        if (menu.tankChemical().isPresent() && mouseX >= leftPos + gaugeX - 2 && mouseX < leftPos + gaugeX + 26
+                && mouseY >= topPos + gaugeY + chemicalOffset() - 2 && mouseY < topPos + gaugeY + chemicalOffset() + 6) {
             g.renderTooltip(font, Component.translatable("gui.rackmount.machine.tank",
                     dev.rackmount.storage.ChemicalBridge.get().name(menu.tankChemical().get()),
                     String.format("%,d", menu.tankAmount())), mouseX, mouseY);
@@ -163,8 +208,8 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
     }
 
     private boolean overFluid(boolean out, int mouseX, int mouseY) {
-        int y = topPos + (out ? 57 : 33);
-        return menu.fluid(out).isPresent() && mouseX >= leftPos + ARROW_X - 2 && mouseX < leftPos + ARROW_X + 26
+        int y = topPos + gaugeY + fluidOffset(out);
+        return menu.fluid(out).isPresent() && mouseX >= leftPos + gaugeX - 2 && mouseX < leftPos + gaugeX + 26
                 && mouseY >= y - 2 && mouseY < y + 6;
     }
 

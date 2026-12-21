@@ -627,7 +627,7 @@ def main() -> int:
         "message.rackmount.group.gone": "That group no longer exists.",
         "message.rackmount.group.missing_member": "A member is no longer a Machine Rack of this network.",
         "message.rackmount.group.problem.too_large": "Too many members (at most %s).",
-        "message.rackmount.group.problem.mixed_types": "Parallel groups need one server type.",
+        "message.rackmount.group.problem.mixed_types": "Parallel groups need one server type (or a machine and its factories).",
         "message.rackmount.group.problem.cycle": "A Chain may not loop back.",
         "message.rackmount.group.problem.edge_outside_group": "An edge leads outside the group.",
         "message.rackmount.group.problem.self_edge": "A Machine Rack cannot feed itself.",
@@ -763,6 +763,9 @@ def main() -> int:
         "gui.rackmount.machine.fluid": "Fluid in: %s: %s mB",
         "gui.rackmount.machine.fluid_out": "Fluid out: %s: %s mB",
         "gui.rackmount.machine.upgrade": "Upgrade slot: %s (up to %s)",
+        "gui.rackmount.machine.sort_on": "Sort",
+        "gui.rackmount.machine.sort_off": "Keep",
+        "gui.rackmount.machine.sort.tooltip": "Sort: spread inputs evenly over the lanes. Keep: each lane works on what is put in it.",
         "upgrade.mekanism.speed": "Speed Upgrade",
         "upgrade.mekanism.energy": "Energy Upgrade",
         "upgrade.mekanism.chemical": "Chemical Upgrade",
@@ -913,7 +916,7 @@ RACKS = {  # name: (tier, part)
     "access_point_rack": (4, {"item": "minecraft:ender_eye"}),
 }
 # Machine Servers: the real machine (M) in a shell of the type's tier.
-SERVER_SHELLS = {1: ["IRI", "IMI", "ICI"], 2: ["GRG", "IMI", "ICI"], 3: ["DRD", "IMI", "ICI"]}
+SERVER_SHELLS = {1: ["IRI", "IMI", "ICI"], 2: ["GRG", "IMI", "ICI"], 3: ["DRD", "IMI", "ICI"], 4: ["DND", "IMI", "ICI"]}
 STORAGE_SHELLS = {1: ["IRI", "RXR", "III"], 2: ["GRG", "RXR", "GQG"], 3: ["DRD", "RXR", "DAD"], 4: ["DED", "RXR", "DND"]}
 STORAGE_CORES = {"item": {"tag": "c:chests/wooden"}, "fluid": {"tag": "c:buckets/empty"},
                  "chemical": {"item": "mekanism:basic_chemical_tank"}}

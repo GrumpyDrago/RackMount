@@ -130,7 +130,7 @@ public final class ControllerMenu extends AbstractContainerMenu {
                         e.filter().map(f -> f.toStack(1)).orElse(ItemStack.EMPTY)));
             }
             var problems = g.problems(p -> level.getBlockEntity(p) instanceof MachineRackBlockEntity r
-                    ? r.typeId().orElse(null) : null, dev.rackmount.config.RackmountConfig.MAX_GROUP_SIZE.get());
+                    ? dev.rackmount.data.ServerType.parallelKey(r.typeId().orElse(null)) : null, dev.rackmount.config.RackmountConfig.MAX_GROUP_SIZE.get());
             String problem = problems.isEmpty() ? "" : "message.rackmount.group.problem."
                     + problems.iterator().next().name().toLowerCase(java.util.Locale.ROOT);
             if (problem.isEmpty() && g.members().stream().anyMatch(m -> !editor.isMember(m))) {

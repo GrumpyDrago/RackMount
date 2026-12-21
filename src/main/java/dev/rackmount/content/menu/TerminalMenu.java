@@ -287,7 +287,15 @@ public final class TerminalMenu extends AbstractContainerMenu implements GhostMe
                 byMachine.add(id);
             }
         }
-        return byRecipe.isEmpty() ? byMachine : byRecipe;
+        List<ResourceLocation> found = byRecipe.isEmpty() ? byMachine : byRecipe;
+        // A pattern for the plain machine also runs on the factories that stand in for it
+        // (DESIGN.md §7.8), so single-lane machines come first.
+        found.sort(java.util.Comparator.comparingInt(id -> lanes(all.get(id))));
+        return found;
+    }
+
+    private static int lanes(ServerType type) {
+        return dev.rackmount.processing.MachineHandlers.get(type.handler()).map(h -> h.layout(type).lanes()).orElse(1);
     }
 
     /**

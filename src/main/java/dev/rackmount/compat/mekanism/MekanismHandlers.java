@@ -17,9 +17,11 @@ import mekanism.api.recipes.ItemStackToItemStackRecipe;
 import mekanism.api.recipes.SawmillRecipe;
 import mekanism.api.recipes.ingredients.ChemicalStackIngredient;
 import mekanism.common.block.attribute.Attribute;
+import mekanism.common.block.attribute.AttributeFactoryType;
 import mekanism.common.block.attribute.AttributeUpgradeSupport;
 import mekanism.common.config.MekanismConfig;
 import mekanism.common.item.interfaces.IUpgradeItem;
+import mekanism.common.tier.FactoryTier;
 import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
@@ -61,10 +63,30 @@ final class MekanismHandlers {
     abstract static class Upgradable implements MachineHandler {
         private final int inputs;
         private final int outputs;
+        /** Of the machine's inputs, those a factory shares between its lanes (the Combiner's extra slot). */
+        private final int shared;
 
         Upgradable(int inputs, int outputs) {
+            this(inputs, outputs, 0);
+        }
+
+        Upgradable(int inputs, int outputs, int shared) {
             this.inputs = inputs;
             this.outputs = outputs;
+            this.shared = shared;
+        }
+
+        /**
+         * The simulated machine's lanes (DESIGN.md §7.8): a factory block's tier processes (3, 5, 7,
+         * 9), else 1.
+         */
+        static int lanes(ServerType type) {
+            Item item = BuiltInRegistries.ITEM.get(type.machineItem());
+            if (!(item instanceof BlockItem blockItem) || Attribute.get(blockItem.getBlock(), AttributeFactoryType.class) == null) {
+                return 1;
+            }
+            FactoryTier tier = Attribute.getTier(blockItem.getBlock(), FactoryTier.class);
+            return tier == null ? 1 : Math.min(Layout.MAX_LANES, tier.processes);
         }
 
         /** The useful upgrades the simulated machine supports, in slot order. */
@@ -82,8 +104,12 @@ final class MekanismHandlers {
 
         @Override
         public Layout layout(ServerType type) {
-            return new Layout(inputs, outputs,
-                    supported(type).stream().map(u -> new UpgradeSlot(kind(u), u.getMax())).toList());
+            List<UpgradeSlot> upgrades = supported(type).stream().map(u -> new UpgradeSlot(kind(u), u.getMax())).toList();
+            int lanes = lanes(type);
+            if (lanes == 1) {
+                return new Layout(inputs, outputs, upgrades);
+            }
+            return new Layout(inputs - shared, outputs, upgrades, lanes, shared);
         }
 
         @Override
@@ -264,7 +290,7 @@ final class MekanismHandlers {
 
         /** Main input and extra input, as the Combiner's two slots. */
         Combining() {
-            super(2, 1);
+            super(2, 1, 1); // a Combining Factory's lanes share one extra slot
         }
 
         @Override

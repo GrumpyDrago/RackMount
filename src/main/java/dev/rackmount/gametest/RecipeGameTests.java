@@ -102,7 +102,8 @@ public final class RecipeGameTests {
         }
         List<ResourceLocation> missing = new ArrayList<>();
         for (ResourceLocation id : types.keySet()) {
-            if (id.getNamespace().equals(Rackmount.MOD_ID) && !made.contains(id)) {
+            // The test-only fluid type is added by other tests and has no recipe on purpose.
+            if (id.getNamespace().equals(Rackmount.MOD_ID) && !made.contains(id) && !id.equals(FluidMachineGameTests.TYPE)) {
                 missing.add(id);
             }
         }

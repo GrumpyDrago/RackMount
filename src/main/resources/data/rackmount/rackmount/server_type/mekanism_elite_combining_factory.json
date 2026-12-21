@@ -1,0 +1,14 @@
+{
+  "required_mods": [
+    "mekanism"
+  ],
+  "machine_item": "mekanism:elite_combining_factory",
+  "recipe_types": [
+    "mekanism:combining"
+  ],
+  "handler": "rackmount:mekanism/combining",
+  "ticks_per_operation": 200,
+  "energy_per_tick": 25,
+  "idle_energy_per_tick": 23,
+  "tier": 3
+}

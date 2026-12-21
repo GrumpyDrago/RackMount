@@ -53,6 +53,8 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
     public static final int SLOTS = FIRST_UPGRADE + Layout.MAX_UPGRADES;
     /** The layout before a server was ever installed: nothing but the server slot. */
     public static final Layout EMPTY_LAYOUT = new Layout(0, 0, List.of());
+    /** Numbering of the saved slots (2: Phase 18's maxima). Older saves are moved on load. */
+    private static final int SLOT_FORMAT = 2;
     /** The fixed layout of racks saved before layouts (3 inputs, 4 outputs), for loading them. */
     private static final Layout LEGACY_LAYOUT = new Layout(3, 4, List.of());
 
@@ -60,6 +62,8 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
     private final Slots slots = new Slots();
     /** The slots in use: the installed server's, or the last one's. */
     private Layout layout = EMPTY_LAYOUT;
+    /** Factories (§7.8): spread inputs evenly over the lanes, as Mekanism's sorting toggle. */
+    private boolean autoSort = true;
     /** What the handler keeps for the upgrades (a grinding ball in use); cleared when the layout changes. */
     private CompoundTag upgradeState = new CompoundTag();
     private boolean autoSleep = true;
@@ -152,12 +156,12 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
         MachineHandler handler = MachineHandlers.get(type.get().handler()).orElseThrow();
         List<ItemStack> evicted = new ArrayList<>();
         for (int i = 0; i < Layout.MAX_INPUTS; i++) {
-            if (i >= next.inputs()) {
+            if (i >= next.inputSlots()) {
                 evict(FIRST_INPUT + i, evicted);
             }
         }
         for (int i = 0; i < Layout.MAX_OUTPUTS; i++) {
-            if (i >= next.outputs()) {
+            if (i >= next.outputSlots()) {
                 evict(FIRST_OUTPUT + i, evicted);
             }
         }
@@ -186,12 +190,12 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
 
     /** Copies of the input slots in use, in order. */
     public List<ItemStack> inputs() {
-        return copies(FIRST_INPUT, layout.inputs());
+        return copies(FIRST_INPUT, layout.inputSlots());
     }
 
     /** Copies of the output slots in use, in order. */
     public List<ItemStack> outputs() {
-        return copies(FIRST_OUTPUT, layout.outputs());
+        return copies(FIRST_OUTPUT, layout.outputSlots());
     }
 
     /** Copies of the upgrade slots in use and the upgrade state (DESIGN.md §7.7). */
@@ -212,10 +216,10 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
      * (the caller checked the whole operation on copies first).
      */
     public void replaceInputsAndOutputs(List<ItemStack> inputs, List<ItemStack> outputs) {
-        for (int i = 0; i < layout.inputs() && i < inputs.size(); i++) {
+        for (int i = 0; i < layout.inputSlots() && i < inputs.size(); i++) {
             items.set(FIRST_INPUT + i, inputs.get(i));
         }
-        for (int i = 0; i < layout.outputs() && i < outputs.size(); i++) {
+        for (int i = 0; i < layout.outputSlots() && i < outputs.size(); i++) {
             items.set(FIRST_OUTPUT + i, outputs.get(i));
         }
         setChanged();
@@ -288,6 +292,28 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
         return out;
     }
 
+    /** Whether a factory spreads its inputs over its lanes (DESIGN.md §7.8). */
+    public boolean autoSort() {
+        return autoSort;
+    }
+
+    public void setAutoSort(boolean autoSort) {
+        this.autoSort = autoSort;
+        setChanged();
+        notifyManager(false);
+    }
+
+    /**
+     * Main thread, from {@code MachineWork}: the input slots in use become {@code inputs}, which hold
+     * the same items arranged otherwise (a factory's sorting).
+     */
+    public void rearrangeInputs(List<ItemStack> inputs) {
+        for (int i = 0; i < layout.inputSlots() && i < inputs.size(); i++) {
+            items.set(FIRST_INPUT + i, inputs.get(i));
+        }
+        setChanged();
+    }
+
     public boolean autoSleep() {
         return autoSleep;
     }
@@ -311,6 +337,11 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
     /** Main thread on the server: what its network shows now (asked, not pushed; DESIGN.md §16.6). */
     public MachineStatus status() {
         return shown().map(dev.rackmount.world.NetworkManager.MachineShown::status).orElse(status);
+    }
+
+    /** 0..1000. */
+    public int laneProgress(int lane) {
+        return shown().map(sh -> lane < sh.lanes().size() ? sh.lanes().get(lane) : 0).orElse(0);
     }
 
     /** 0..1000. */
@@ -389,6 +420,8 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
         CompoundTag layoutTag = new CompoundTag();
         layout.write(layoutTag);
         tag.put("layout", layoutTag);
+        tag.putInt("slot_format", SLOT_FORMAT);
+        tag.putBoolean("auto_sort", autoSort);
         if (!upgradeState.isEmpty()) {
             tag.put("upgrade_state", upgradeState.copy());
         }
@@ -428,20 +461,33 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
         for (int i = 0; i < SLOTS; i++) {
             items.set(i, ItemStack.EMPTY);
         }
-        ContainerHelper.loadAllItems(tag, items, registries);
-        if (tag.contains("layout")) {
+        NonNullList<ItemStack> saved = NonNullList.withSize(64, ItemStack.EMPTY);
+        ContainerHelper.loadAllItems(tag, saved, registries);
+        if (tag.contains("layout") && tag.getInt("slot_format") == SLOT_FORMAT) {
             layout = Layout.read(tag.getCompound("layout"), LEGACY_LAYOUT);
-        } else {
-            // Saved with the fixed layout: its outputs were slots 4..7. The first look at the
-            // rack's recipe settles the real layout (DESIGN.md §7.6).
-            for (int i = 0; i < LEGACY_LAYOUT.outputs(); i++) {
-                int from = FIRST_INPUT + LEGACY_LAYOUT.inputs() + i;
-                ItemStack stack = items.get(from);
-                items.set(from, ItemStack.EMPTY);
-                items.set(FIRST_OUTPUT + i, stack);
+            for (int i = 0; i < SLOTS; i++) {
+                items.set(i, saved.get(i));
             }
-            layout = LEGACY_LAYOUT;
+        } else {
+            // Saved with an older slot numbering; its sections move to today's (DESIGN.md §7.6, §7.8).
+            // Phase 17: 9 inputs from 1, 4 outputs from 10, upgrades from 14. Before: 3 inputs from 1,
+            // 4 outputs from 4. The first look at the rack's recipe settles the real layout.
+            boolean phase17 = tag.contains("layout");
+            int outputsAt = phase17 ? 10 : 4;
+            int inputCount = phase17 ? 9 : 3;
+            items.set(SERVER, saved.get(0));
+            for (int i = 0; i < inputCount; i++) {
+                items.set(FIRST_INPUT + i, saved.get(1 + i));
+            }
+            for (int i = 0; i < 4; i++) {
+                items.set(FIRST_OUTPUT + i, saved.get(outputsAt + i));
+            }
+            for (int i = 0; i < (phase17 ? 3 : 0); i++) {
+                items.set(FIRST_UPGRADE + i, saved.get(14 + i));
+            }
+            layout = phase17 ? Layout.read(tag.getCompound("layout"), LEGACY_LAYOUT) : LEGACY_LAYOUT;
         }
+        autoSort = !tag.contains("auto_sort") || tag.getBoolean("auto_sort");
         upgradeState = tag.getCompound("upgrade_state").copy();
         autoSleep = !tag.contains("auto_sleep") || tag.getBoolean("auto_sleep");
         selected = null;
@@ -509,7 +555,7 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
                 return stack.getItem() instanceof MachineServerItem;
             }
             if (slot >= FIRST_INPUT && slot < FIRST_OUTPUT) {
-                return slot - FIRST_INPUT < layout.inputs();
+                return slot - FIRST_INPUT < layout.inputSlots();
             }
             if (slot >= FIRST_UPGRADE && slot < SLOTS) {
                 int i = slot - FIRST_UPGRADE;

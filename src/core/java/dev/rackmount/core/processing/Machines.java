@@ -2,6 +2,7 @@ package dev.rackmount.core.processing;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
@@ -40,25 +41,61 @@ public final class Machines<P> {
     }
 
     /**
-     * What a rack can do now, from the main thread.
+     * One lane of a rack (DESIGN.md §7.8): a Machine Rack has one, a factory server several, each
+     * running its own recipe with its own progress.
      *
-     * @param version    increases with every new work for the rack; completions carry it
-     * @param token      identifies the recipe; progress is kept when new work has the same token
-     * @param duration   ticks per op at speed 1 (at least 1)
-     * @param maxOps     ops the rack's items allow right now (0: it waits)
-     * @param idleDraw   draw while powered, always
-     * @param activeDraw extra draw while running
+     * @param token    identifies the lane's recipe; its progress is kept when new work has the same token
+     * @param duration ticks per op at speed 1 (at least 1)
+     * @param maxOps   ops the lane's items allow right now (0: it waits)
      */
-    public record Work(long version, long token, int duration, int maxOps, long idleDraw, long activeDraw) {
-        public Work {
-            if (duration < 1 || maxOps < 0 || idleDraw < 0 || activeDraw < 0) {
-                throw new IllegalArgumentException("bad work: " + duration + "/" + maxOps + "/" + idleDraw + "/" + activeDraw);
+    public record Lane(long token, int duration, int maxOps) {
+        public Lane {
+            if (duration < 1 || maxOps < 0) {
+                throw new IllegalArgumentException("bad lane: " + duration + "/" + maxOps);
             }
         }
     }
 
-    /** {@code ops} operations of the work with {@code version}/{@code token} finished. */
-    public record Completion<P>(P rack, long version, long token, int ops) {
+    /**
+     * What a rack can do now, from the main thread.
+     *
+     * @param version    increases with every new work for the rack; completions carry it
+     * @param lanes      the rack's lanes, at least one
+     * @param idleDraw   draw while powered, always
+     * @param activeDraw extra draw for each lane that runs
+     */
+    public record Work(long version, List<Lane> lanes, long idleDraw, long activeDraw) {
+        public Work {
+            lanes = List.copyOf(lanes);
+            if (lanes.isEmpty() || idleDraw < 0 || activeDraw < 0) {
+                throw new IllegalArgumentException("bad work: " + lanes + "/" + idleDraw + "/" + activeDraw);
+            }
+        }
+
+        /** A rack with one lane. */
+        public Work(long version, long token, int duration, int maxOps, long idleDraw, long activeDraw) {
+            this(version, List.of(new Lane(token, duration, maxOps)), idleDraw, activeDraw);
+        }
+
+        /** The first lane's token (one-lane racks). */
+        public long token() {
+            return lanes.get(0).token();
+        }
+
+        public int duration() {
+            return lanes.get(0).duration();
+        }
+
+        public int maxOps() {
+            return lanes.get(0).maxOps();
+        }
+    }
+
+    /** {@code ops} operations of lane {@code lane} of the work with {@code version}/{@code token} finished. */
+    public record Completion<P>(P rack, long version, int lane, long token, int ops) {
+        public Completion(P rack, long version, long token, int ops) {
+            this(rack, version, 0, token, ops);
+        }
     }
 
     public enum Status {
@@ -70,23 +107,50 @@ public final class Machines<P> {
         NO_POWER
     }
 
-    /** What the main thread shows for a rack. {@code progress} is 0..1. */
-    public record View(Status status, double progress, long version) {
+    /**
+     * What the main thread shows for a rack. {@code progress} is 0..1, the furthest lane's;
+     * {@code lanes} each lane's.
+     */
+    public record View(Status status, double progress, long version, List<Double> lanes) {
+        public View {
+            lanes = List.copyOf(lanes);
+        }
+
+        public View(Status status, double progress, long version) {
+            this(status, progress, version, List.of(progress));
+        }
     }
 
     private static final class Machine {
         Work work;
         long idleDraw;
         boolean autoSleep = true;
-        double progress;
-        int pending;
+        double[] progress = new double[1];
+        int[] pending = new int[1];
         int idleTicks;
         boolean sleeping;
         int wakeLeft;
         Status status = Status.IDLE;
 
+        boolean canRun(int lane) {
+            return work != null && lane < work.lanes().size() && pending[lane] < work.lanes().get(lane).maxOps();
+        }
+
+        int runnable() {
+            if (work == null) {
+                return 0;
+            }
+            int n = 0;
+            for (int i = 0; i < work.lanes().size(); i++) {
+                if (canRun(i)) {
+                    n++;
+                }
+            }
+            return n;
+        }
+
         boolean canRun() {
-            return work != null && pending < work.maxOps();
+            return runnable() > 0;
         }
 
         long idle() {
@@ -137,14 +201,18 @@ public final class Machines<P> {
         if (m == null) {
             return;
         }
-        if (work == null || m.work == null || m.work.token() != work.token()) {
-            m.progress = 0;
+        int n = work == null ? 1 : work.lanes().size();
+        double[] progress = new double[n];
+        for (int i = 0; i < n && work != null; i++) {
+            Lane lane = work.lanes().get(i);
+            if (m.work != null && i < m.work.lanes().size() && m.work.lanes().get(i).token() == lane.token()
+                    && i < m.progress.length) {
+                progress[i] = Math.min(m.progress[i], lane.duration());
+            }
         }
-        if (work != null && m.progress > work.duration()) {
-            m.progress = work.duration();
-        }
+        m.progress = progress;
+        m.pending = new int[n];
         m.work = work;
-        m.pending = 0;
     }
 
     /** What each rack wants to draw this tick, decided before the power pool runs. */
@@ -165,7 +233,7 @@ public final class Machines<P> {
         if (m.wakeLeft > 0 || !m.canRun()) {
             return idle;
         }
-        return idle + m.work.activeDraw();
+        return idle + m.work.activeDraw() * m.runnable();
     }
 
     /** One network tick, after the power pool decided what runs. Reports finished ops to {@code out}. */
@@ -192,7 +260,7 @@ public final class Machines<P> {
             }
             if (!canRun) {
                 if (m.work == null) {
-                    m.progress = 0;
+                    java.util.Arrays.fill(m.progress, 0);
                 }
                 m.status = Status.IDLE;
                 if (m.autoSleep && ++m.idleTicks >= settings.sleepAfterTicks()) {
@@ -205,18 +273,24 @@ public final class Machines<P> {
             m.idleTicks = 0;
             m.status = Status.RUNNING;
             Work w = m.work;
-            m.progress += settings.speed();
-            int ops = 0;
-            while (m.progress >= w.duration() && m.pending < w.maxOps()) {
-                m.progress -= w.duration();
-                m.pending++;
-                ops++;
-            }
-            if (m.pending >= w.maxOps()) {
-                m.progress = 0; // no further op may start until new work arrives
-            }
-            if (ops > 0) {
-                out.accept(new Completion<>(rack, w.version(), w.token(), ops));
+            for (int i = 0; i < w.lanes().size(); i++) {
+                if (!m.canRun(i)) {
+                    continue; // a waiting lane keeps its progress
+                }
+                Lane lane = w.lanes().get(i);
+                m.progress[i] += settings.speed();
+                int ops = 0;
+                while (m.progress[i] >= lane.duration() && m.pending[i] < lane.maxOps()) {
+                    m.progress[i] -= lane.duration();
+                    m.pending[i]++;
+                    ops++;
+                }
+                if (m.pending[i] >= lane.maxOps()) {
+                    m.progress[i] = 0; // no further op may start until new work arrives
+                }
+                if (ops > 0) {
+                    out.accept(new Completion<>(rack, w.version(), i, lane.token(), ops));
+                }
             }
         });
     }
@@ -224,9 +298,17 @@ public final class Machines<P> {
     /** Immutable view of every rack, for the main thread. */
     public Map<P, View> views() {
         Map<P, View> views = new HashMap<>();
-        machines.forEach((rack, m) -> views.put(rack, new View(m.status,
-                m.work == null ? 0 : Math.min(1.0, m.progress / m.work.duration()),
-                m.work == null ? -1 : m.work.version())));
+        machines.forEach((rack, m) -> {
+            List<Double> lanes = new java.util.ArrayList<>();
+            double furthest = 0;
+            for (int i = 0; i < m.progress.length; i++) {
+                double p = m.work == null || i >= m.work.lanes().size() ? 0
+                        : Math.min(1.0, m.progress[i] / m.work.lanes().get(i).duration());
+                lanes.add(p);
+                furthest = Math.max(furthest, p);
+            }
+            views.put(rack, new View(m.status, furthest, m.work == null ? -1 : m.work.version(), lanes));
+        });
         return Map.copyOf(views);
     }
 }

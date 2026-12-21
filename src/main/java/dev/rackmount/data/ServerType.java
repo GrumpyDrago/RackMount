@@ -84,4 +84,25 @@ public record ServerType(List<String> requiredMods, ResourceLocation machineItem
     public Item item() {
         return BuiltInRegistries.ITEM.get(machineItem);
     }
+
+    /**
+     * Whether a rack of this type can run the patterns of {@code other}: same handler and every
+     * recipe type of {@code other} (a Mekanism factory for its plain machine, DESIGN.md §7.8).
+     */
+    public boolean standsInFor(ServerType other) {
+        return handler.equals(other.handler) && !other.recipeTypes.isEmpty() && recipeTypes.containsAll(other.recipeTypes);
+    }
+
+    /**
+     * What the members of a Parallel group must share (DESIGN.md §7.5): types that stand in for each
+     * other (same handler and recipe types, such as a Mekanism factory and its plain machine) share
+     * it; any other type only with itself. Null for no type.
+     */
+    public static Object parallelKey(ResourceLocation id) {
+        if (id == null) {
+            return null;
+        }
+        return ServerTypes.get(id).filter(t -> !t.recipeTypes().isEmpty())
+                .<Object>map(t -> List.of(t.handler(), java.util.Set.copyOf(t.recipeTypes()))).orElse(id);
+    }
 }

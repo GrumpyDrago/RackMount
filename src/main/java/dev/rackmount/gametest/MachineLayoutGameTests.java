@@ -231,4 +231,36 @@ public final class MachineLayoutGameTests {
                 + rack.inputs() + " " + rack.outputs());
         h.succeed();
     }
+
+    /**
+     * A rack saved with Phase 17's slots (9 inputs from 1, outputs from 10, upgrades from 14, a
+     * layout but no slot format) loads each section into today's slots (Phase 18).
+     */
+    @GameTest(template = "empty", batch = "slots17", timeoutTicks = 100)
+    public static void phase17RacksLoadTheirSlots(GameTestHelper h) {
+        h.setBlock(RACK, RackmountBlocks.MACHINE_RACK.get());
+        MachineRackBlockEntity rack = rack(h);
+        NonNullList<ItemStack> old = NonNullList.withSize(17, ItemStack.EMPTY);
+        old.set(0, server("smithing_table"));
+        old.set(1, new ItemStack(Items.NETHERITE_UPGRADE_SMITHING_TEMPLATE));
+        old.set(2, new ItemStack(Items.DIAMOND_SWORD));
+        old.set(10, new ItemStack(Items.NETHERITE_SWORD));
+        CompoundTag tag = new CompoundTag();
+        ContainerHelper.saveAllItems(tag, old, h.getLevel().registryAccess());
+        CompoundTag layoutTag = new CompoundTag();
+        layout("smithing_table").write(layoutTag);
+        tag.put("layout", layoutTag);
+        rack.loadWithComponents(tag, h.getLevel().registryAccess());
+        h.assertTrue(rack.layout().equals(layout("smithing_table")), "phase 17 layout " + rack.layout());
+        h.assertTrue(rack.inputs().get(0).is(Items.NETHERITE_UPGRADE_SMITHING_TEMPLATE) && rack.inputs().get(1).is(Items.DIAMOND_SWORD),
+                "inputs " + rack.inputs());
+        h.assertTrue(rack.outputs().get(0).is(Items.NETHERITE_SWORD), "outputs " + rack.outputs());
+        h.assertTrue(rack.autoSort(), "auto-sort is off on an old rack");
+        // Saved again, it loads the same (today's format).
+        CompoundTag again = rack.saveWithoutMetadata(h.getLevel().registryAccess());
+        rack.loadWithComponents(again, h.getLevel().registryAccess());
+        h.assertTrue(rack.outputs().get(0).is(Items.NETHERITE_SWORD) && rack.inputs().get(1).is(Items.DIAMOND_SWORD),
+                "reloaded " + rack.inputs() + " " + rack.outputs());
+        h.succeed();
+    }
 }

@@ -57,5 +57,6 @@ public final class MekanismCompat {
 
     private static void registerGameTests(RegisterGameTestsEvent event) {
         event.register(MekanismGameTests.class);
+        event.register(MekanismFactoryGameTests.class);
     }
 }

@@ -27,8 +27,8 @@ import net.minecraft.world.item.ItemStack;
 /**
  * The Machine Rack screen (DESIGN.md §3.1, §7): server slot, the input, output and upgrade slots of
  * the rack's layout (§7.6), status and progress, Auto Sleep / Always Ready, and the chosen output for
- * servers that need one (stonecutter). Button ids: 0 = toggle sleep mode, 1 = previous output,
- * 2 = next output. The layout travels with the open-screen packet; when it changes (another server
+ * servers that need one (stonecutter). A factory (§7.8) shows a column per lane and an auto-sort
+ * toggle. Button ids: 0 = toggle sleep mode, 1 = previous output, 2 = next output, 3 = toggle sorting. The layout travels with the open-screen packet; when it changes (another server
  * went in) the screen is opened again with the new one.
  */
 public final class MachineRackMenu extends AbstractContainerMenu {
@@ -36,6 +36,7 @@ public final class MachineRackMenu extends AbstractContainerMenu {
     public static final int BUTTON_SLEEP = 0;
     public static final int BUTTON_PREVIOUS = 1;
     public static final int BUTTON_NEXT = 2;
+    public static final int BUTTON_SORT = 3;
 
     /** Panel width: room for a 3x3 grid, two output columns and an upgrade column. */
     public static final int WIDTH = 196;
@@ -52,7 +53,9 @@ public final class MachineRackMenu extends AbstractContainerMenu {
     private static final int DATA_TANK_FILL = 8; // 0..1000 of the configured tank
     private static final int DATA_FLUID = 9; // fluid tank: fluid raw id + 1, amount low, high, fill (4 slots)
     private static final int DATA_FLUID_OUT = 13; // fluid output tank, the same 4 slots
-    private static final int DATA_COUNT = 17;
+    private static final int DATA_AUTO_SORT = 17;
+    private static final int DATA_LANES = 18; // each lane's progress 0..1000 (MAX_LANES slots)
+    private static final int DATA_COUNT = DATA_LANES + Layout.MAX_LANES;
     /** "No item" in the 16-bit selected-output data slot. */
     private static final int NONE = 0xFFFF;
 
@@ -77,13 +80,15 @@ public final class MachineRackMenu extends AbstractContainerMenu {
                     case DATA_SELECTED -> rack.selected() == null ? NONE : BuiltInRegistries.ITEM.getId(rack.selected()) & NONE;
                     case DATA_AUTO_SLEEP -> rack.autoSleep() ? 1 : 0;
                     case DATA_GROUP -> rack.groupId();
+                    case DATA_AUTO_SORT -> rack.autoSort() ? 1 : 0;
                     case DATA_TANK_ID -> rack.tankKey().map(k -> dev.rackmount.storage.ChemicalBridge.get().rawId(k) + 1)
                             .orElse(0) & NONE;
                     case DATA_TANK_LOW -> (int) Math.min(Integer.MAX_VALUE, rack.tankAmount()) & 0xFFFF;
                     case DATA_TANK_HIGH -> ((int) Math.min(Integer.MAX_VALUE, rack.tankAmount()) >>> 16) & 0xFFFF;
                     case DATA_TANK_FILL -> (int) Math.min(1000, rack.tankAmount() * 1000
                             / Math.max(1, dev.rackmount.config.RackmountConfig.MACHINE_CHEMICAL_TANK_MB.get()));
-                    default -> index >= DATA_FLUID_OUT
+                    default -> index >= DATA_LANES ? rack.laneProgress(index - DATA_LANES)
+                            : index >= DATA_FLUID_OUT
                             ? fluidData(index - DATA_FLUID_OUT, rack.fluidOutKey(), rack.fluidOutAmount(),
                                     dev.rackmount.config.RackmountConfig.MACHINE_FLUID_OUTPUT_MB.get())
                             : index >= DATA_FLUID
@@ -118,6 +123,34 @@ public final class MachineRackMenu extends AbstractContainerMenu {
                 new SimpleContainerData(DATA_COUNT), ContainerLevelAccess.NULL, null);
     }
 
+    /** Panel size and where the player's inventory starts. */
+    public record Geometry(int width, int height, int inventoryX, int inventoryY) {
+    }
+
+    /** Left edge of a factory's first lane column. */
+    public static final int LANES_X = 42;
+
+    /** The panel for {@code layout}: the usual one, or a wider and taller one for a factory's lanes. */
+    public static Geometry geometry(Layout layout) {
+        if (!layout.isFactory()) {
+            return new Geometry(WIDTH, 166, INVENTORY_X, 84);
+        }
+        int width = Math.max(WIDTH, upgradeX(layout) + (layout.upgrades().isEmpty() ? 0 : 18) + 8);
+        int bottom = laneOutputY(layout) + layout.outputs() * 18;
+        int inventoryY = Math.max(106, bottom + 14); // room for the sleep and sort buttons on the left
+        return new Geometry(width, inventoryY + 82, (width - 162) / 2, inventoryY);
+    }
+
+    /** Top of a factory's output rows; its lane progress bars sit just above. */
+    public static int laneOutputY(Layout layout) {
+        return 17 + layout.inputs() * 18 + 10;
+    }
+
+    /** The upgrade column: right of the lanes in a factory. */
+    public static int upgradeX(Layout layout) {
+        return layout.isFactory() ? LANES_X + layout.lanes() * 18 + 8 : UPGRADE_X;
+    }
+
     /** Where input {@code i} of {@code count} sits: a column of up to three, else a 3-wide grid. */
     public static int[] inputPos(int i, int count) {
         if (count <= 3) {
@@ -132,6 +165,26 @@ public final class MachineRackMenu extends AbstractContainerMenu {
             return new int[] {137 + (2 * i - (count - 1)) * 9, 35};
         }
         return new int[] {128 + (i % 2) * 18, 26 + (i / 2) * 18};
+    }
+
+    /** Input slot {@code i} (of all) in {@code layout}: a factory's lane columns, else as {@link #inputPos}. */
+    public static int[] inputAt(Layout layout, int i) {
+        if (!layout.isFactory()) {
+            return inputPos(i, layout.inputSlots());
+        }
+        int laneSlots = layout.inputs() * layout.lanes();
+        if (i >= laneSlots) {
+            return new int[] {8, 39 + (i - laneSlots) * 18}; // shared inputs under the server
+        }
+        return new int[] {LANES_X + (i / layout.inputs()) * 18, 17 + (i % layout.inputs()) * 18};
+    }
+
+    /** Output slot {@code i} (of all) in {@code layout}. */
+    public static int[] outputAt(Layout layout, int i) {
+        if (!layout.isFactory()) {
+            return outputPos(i, layout.outputSlots());
+        }
+        return new int[] {LANES_X + (i / layout.outputs()) * 18, laneOutputY(layout) + (i % layout.outputs()) * 18};
     }
 
     private MachineRackMenu(int containerId, Inventory inventory, Container slots, Layout layout, ContainerData data,
@@ -154,12 +207,12 @@ public final class MachineRackMenu extends AbstractContainerMenu {
                 return 1;
             }
         });
-        for (int i = 0; i < layout.inputs(); i++) {
-            int[] at = inputPos(i, layout.inputs());
+        for (int i = 0; i < layout.inputSlots(); i++) {
+            int[] at = inputAt(layout, i);
             addSlot(new Slot(slots, MachineRackBlockEntity.FIRST_INPUT + i, at[0], at[1]));
         }
-        for (int i = 0; i < layout.outputs(); i++) {
-            int[] at = outputPos(i, layout.outputs());
+        for (int i = 0; i < layout.outputSlots(); i++) {
+            int[] at = outputAt(layout, i);
             addSlot(new Slot(slots, MachineRackBlockEntity.FIRST_OUTPUT + i, at[0], at[1]) {
                 @Override
                 public boolean mayPlace(ItemStack stack) {
@@ -169,7 +222,7 @@ public final class MachineRackMenu extends AbstractContainerMenu {
         }
         for (int i = 0; i < layout.upgrades().size(); i++) {
             int max = layout.upgrades().get(i).max();
-            addSlot(new Slot(slots, MachineRackBlockEntity.FIRST_UPGRADE + i, UPGRADE_X, 17 + i * 18) {
+            addSlot(new Slot(slots, MachineRackBlockEntity.FIRST_UPGRADE + i, upgradeX(layout), 17 + i * 18) {
                 @Override
                 public boolean mayPlace(ItemStack stack) {
                     return container.canPlaceItem(getContainerSlot(), stack);
@@ -187,7 +240,8 @@ public final class MachineRackMenu extends AbstractContainerMenu {
             });
         }
         rackSlots = this.slots.size();
-        MenuLayout.addPlayerInventory(this::addSlot, inventory, INVENTORY_X, 84);
+        Geometry g = geometry(layout);
+        MenuLayout.addPlayerInventory(this::addSlot, inventory, g.inventoryX(), g.inventoryY());
         addDataSlots(data);
     }
 
@@ -233,6 +287,15 @@ public final class MachineRackMenu extends AbstractContainerMenu {
 
     public boolean autoSleep() {
         return data.get(DATA_AUTO_SLEEP) != 0;
+    }
+
+    public boolean autoSort() {
+        return data.get(DATA_AUTO_SORT) != 0;
+    }
+
+    /** 0..1: lane {@code lane}'s progress. */
+    public float laneProgress(int lane) {
+        return lane < Layout.MAX_LANES ? Math.clamp(data.get(DATA_LANES + lane) / 1000f, 0f, 1f) : 0f;
     }
 
     /** Server: one of a fluid tank's 4 data slots (fluid id + 1, amount low, amount high, fill 0..1000). */
@@ -286,10 +349,11 @@ public final class MachineRackMenu extends AbstractContainerMenu {
     @Override
     public boolean clickMenuButton(Player player, int id) {
         if (rack == null) {
-            return id >= BUTTON_SLEEP && id <= BUTTON_NEXT;
+            return id >= BUTTON_SLEEP && id <= BUTTON_SORT;
         }
         switch (id) {
             case BUTTON_SLEEP -> rack.setAutoSleep(!rack.autoSleep());
+            case BUTTON_SORT -> rack.setAutoSort(!rack.autoSort());
             case BUTTON_PREVIOUS, BUTTON_NEXT -> cycleOutput(id == BUTTON_NEXT ? 1 : -1);
             default -> {
                 return false;
@@ -328,7 +392,7 @@ public final class MachineRackMenu extends AbstractContainerMenu {
         ItemStack stack = slot.getItem();
         ItemStack original = stack.copy();
         boolean moved;
-        int firstUpgrade = 1 + layout.inputs() + layout.outputs();
+        int firstUpgrade = 1 + layout.inputSlots() + layout.outputSlots();
         if (index < rackSlots) {
             moved = moveItemStackTo(stack, rackSlots, slots.size(), true);
         } else if (stack.getItem() instanceof MachineServerItem) {
@@ -341,7 +405,7 @@ public final class MachineRackMenu extends AbstractContainerMenu {
                 }
             }
             if (!moved) {
-                moved = moveItemStackTo(stack, 1, 1 + layout.inputs(), false);
+                moved = moveItemStackTo(stack, 1, 1 + layout.inputSlots(), false);
             }
         }
         if (!moved) {

@@ -1,0 +1,14 @@
+{
+  "required_mods": [
+    "mekanism"
+  ],
+  "machine_item": "mekanism:basic_enriching_factory",
+  "recipe_types": [
+    "mekanism:enriching"
+  ],
+  "handler": "rackmount:mekanism/item_to_item",
+  "ticks_per_operation": 200,
+  "energy_per_tick": 25,
+  "idle_energy_per_tick": 10,
+  "tier": 2
+}

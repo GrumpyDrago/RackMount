@@ -149,20 +149,67 @@ public interface MachineHandler {
      * A machine's slots (DESIGN.md §7.6): as many input and output slots as the machine the server
      * simulates, and its upgrade slots. Slots the network supplies (fuel, energy, chemical and fluid
      * containers) are left out. Fixed per handler (and machine), never from data.
+     *
+     * <p>A factory (§7.8) has {@code lanes} lanes, each with {@code inputs} inputs and {@code outputs}
+     * outputs of its own, plus {@code sharedInputs} inputs every lane uses (a Combining Factory's
+     * extra slot). The rack's input slots are lane 0's, lane 1's, ..., then the shared ones; its
+     * output slots lane 0's, lane 1's, ...
      */
-    record Layout(int inputs, int outputs, List<UpgradeSlot> upgrades) {
-        public static final int MAX_INPUTS = 9;
-        public static final int MAX_OUTPUTS = 4;
+    record Layout(int inputs, int outputs, List<UpgradeSlot> upgrades, int lanes, int sharedInputs) {
+        public static final int MAX_INPUTS = 12;
+        public static final int MAX_OUTPUTS = 18;
         public static final int MAX_UPGRADES = 3;
+        public static final int MAX_LANES = 9;
         /** One input, one output, no upgrades. */
         public static final Layout SIMPLE = new Layout(1, 1, List.of());
 
         public Layout {
-            if (inputs < 0 || inputs > MAX_INPUTS || outputs < 0 || outputs > MAX_OUTPUTS
+            if (inputs < 0 || outputs < 0 || lanes < 1 || lanes > MAX_LANES || sharedInputs < 0
+                    || inputs * lanes + sharedInputs > MAX_INPUTS || outputs * lanes > MAX_OUTPUTS
                     || upgrades.size() > MAX_UPGRADES) {
-                throw new IllegalArgumentException("bad machine layout: " + inputs + "/" + outputs + "/" + upgrades);
+                throw new IllegalArgumentException("bad machine layout: " + inputs + "/" + outputs + "/" + upgrades
+                        + " x" + lanes + " +" + sharedInputs);
             }
             upgrades = List.copyOf(upgrades);
+        }
+
+        public Layout(int inputs, int outputs, List<UpgradeSlot> upgrades) {
+            this(inputs, outputs, upgrades, 1, 0);
+        }
+
+        /** All input slots: every lane's and the shared ones. */
+        public int inputSlots() {
+            return inputs * lanes + sharedInputs;
+        }
+
+        /** All output slots. */
+        public int outputSlots() {
+            return outputs * lanes;
+        }
+
+        public boolean isFactory() {
+            return lanes > 1;
+        }
+
+        /** Indices (into all input slots) of lane {@code lane}'s inputs, then the shared ones. */
+        public int[] laneInputs(int lane) {
+            int[] out = new int[inputs + sharedInputs];
+            for (int i = 0; i < inputs; i++) {
+                out[i] = lane * inputs + i;
+            }
+            for (int i = 0; i < sharedInputs; i++) {
+                out[inputs + i] = lanes * inputs + i;
+            }
+            return out;
+        }
+
+        /** Indices (into all output slots) of lane {@code lane}'s outputs. */
+        public int[] laneOutputs(int lane) {
+            int[] out = new int[outputs];
+            for (int i = 0; i < outputs; i++) {
+                out[i] = lane * outputs + i;
+            }
+            return out;
         }
 
         public static final net.minecraft.network.codec.StreamCodec<io.netty.buffer.ByteBuf, Layout> STREAM_CODEC =
@@ -174,11 +221,15 @@ public interface MachineHandler {
                                 net.minecraft.network.codec.ByteBufCodecs.VAR_INT, UpgradeSlot::max,
                                 UpgradeSlot::new).apply(net.minecraft.network.codec.ByteBufCodecs.list(MAX_UPGRADES)),
                         Layout::upgrades,
+                        net.minecraft.network.codec.ByteBufCodecs.VAR_INT, Layout::lanes,
+                        net.minecraft.network.codec.ByteBufCodecs.VAR_INT, Layout::sharedInputs,
                         Layout::new);
 
         public void write(net.minecraft.nbt.CompoundTag tag) {
             tag.putInt("inputs", inputs);
             tag.putInt("outputs", outputs);
+            tag.putInt("lanes", lanes);
+            tag.putInt("shared_inputs", sharedInputs);
             net.minecraft.nbt.ListTag list = new net.minecraft.nbt.ListTag();
             for (UpgradeSlot u : upgrades) {
                 net.minecraft.nbt.CompoundTag t = new net.minecraft.nbt.CompoundTag();
@@ -202,7 +253,8 @@ public interface MachineHandler {
                     }
                     ups.add(new UpgradeSlot(kind, list.getCompound(i).getInt("max")));
                 }
-                return new Layout(tag.getInt("inputs"), tag.getInt("outputs"), ups);
+                int lanes = tag.contains("lanes") ? tag.getInt("lanes") : 1;
+                return new Layout(tag.getInt("inputs"), tag.getInt("outputs"), ups, lanes, tag.getInt("shared_inputs"));
             } catch (IllegalArgumentException e) {
                 return fallback;
             }

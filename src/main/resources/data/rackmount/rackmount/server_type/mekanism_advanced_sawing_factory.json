@@ -1,0 +1,14 @@
+{
+  "required_mods": [
+    "mekanism"
+  ],
+  "machine_item": "mekanism:advanced_sawing_factory",
+  "recipe_types": [
+    "mekanism:sawing"
+  ],
+  "handler": "rackmount:mekanism/sawing",
+  "ticks_per_operation": 200,
+  "energy_per_tick": 25,
+  "idle_energy_per_tick": 17,
+  "tier": 3
+}

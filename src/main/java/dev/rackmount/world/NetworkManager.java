@@ -868,7 +868,15 @@ public final class NetworkManager {
     }
 
     /** What a Machine Rack shows: status and progress in thousandths. */
-    public record MachineShown(MachineStatus status, int progress) {
+    /** {@code progress} and each of {@code lanes} 0..1000 (a factory has a lane each, §7.8). */
+    public record MachineShown(MachineStatus status, int progress, List<Integer> lanes) {
+        public MachineShown {
+            lanes = List.copyOf(lanes);
+        }
+
+        public MachineShown(MachineStatus status, int progress) {
+            this(status, progress, List.of(progress));
+        }
     }
 
     /** What the Machine Rack at {@code pos} shows now, if a running network runs it (main thread). */

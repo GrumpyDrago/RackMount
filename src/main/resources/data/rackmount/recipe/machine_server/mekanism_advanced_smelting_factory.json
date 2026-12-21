@@ -1,0 +1,39 @@
+{
+  "neoforge:conditions": [
+    {
+      "type": "neoforge:mod_loaded",
+      "modid": "mekanism"
+    }
+  ],
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "DRD",
+    "IMI",
+    "ICI"
+  ],
+  "key": {
+    "D": {
+      "tag": "c:gems/diamond"
+    },
+    "R": {
+      "tag": "c:dusts/redstone"
+    },
+    "I": {
+      "tag": "c:ingots/iron"
+    },
+    "M": {
+      "item": "mekanism:advanced_smelting_factory"
+    },
+    "C": {
+      "item": "rackmount:cable"
+    }
+  },
+  "result": {
+    "id": "rackmount:machine_server",
+    "count": 1,
+    "components": {
+      "rackmount:server_type": "rackmount:mekanism_advanced_smelting_factory"
+    }
+  }
+}
