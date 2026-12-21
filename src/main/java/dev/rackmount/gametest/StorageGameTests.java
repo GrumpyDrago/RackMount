@@ -380,6 +380,29 @@ public final class StorageGameTests {
         h.succeed();
     }
 
+    /** anyCheckedOut is asked every tick and is a count, not a scan (DESIGN.md §16.6): it must stay exact. */
+    @GameTest(template = "empty", batch = "storage5")
+    public static void checkedOutCountStaysExact(GameTestHelper h) {
+        StorageRegistry r = StorageRegistry.load(new CompoundTag(), h.getLevel().registryAccess());
+        UUID a = UUID.randomUUID();
+        UUID b = UUID.randomUUID();
+        h.assertFalse(r.anyCheckedOut(), "empty registry");
+        h.assertTrue(r.checkOut(a, StorageKind.ITEM, 1).status() == StorageRegistry.Status.OK, "check out a");
+        h.assertTrue(r.anyCheckedOut(), "a is out");
+        h.assertTrue(r.checkOut(a, StorageKind.ITEM, 2).status() == StorageRegistry.Status.IN_USE, "a twice");
+        h.assertTrue(r.checkOut(b, StorageKind.FLUID, 1).status() == StorageRegistry.Status.OK, "check out b");
+        h.assertTrue(r.checkOut(b, StorageKind.ITEM, 1).status() == StorageRegistry.Status.WRONG_KIND, "b as items");
+        r.checkIn(a, 1, Map.of());
+        h.assertTrue(r.anyCheckedOut(), "b is still out");
+        r.checkIn(b, 7, Map.of()); // returned by another network than it went to: still back
+        h.assertFalse(r.anyCheckedOut(), "both back");
+        r.checkIn(UUID.randomUUID(), 1, Map.of()); // never checked out
+        h.assertFalse(r.anyCheckedOut(), "a unit returned that was never out counts nothing");
+        h.assertTrue(r.checkOut(a, StorageKind.ITEM, 3).status() == StorageRegistry.Status.OK, "a again");
+        h.assertTrue(r.anyCheckedOut(), "a is out again");
+        h.succeed();
+    }
+
     // ---- acceptance: ID conflict -------------------------------------------------------------------
 
     @GameTest(template = "empty", batch = "storage5", timeoutTicks = 400)

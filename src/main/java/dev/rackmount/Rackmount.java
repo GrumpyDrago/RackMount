@@ -30,6 +30,11 @@ public final class Rackmount {
 
     public Rackmount(IEventBus modBus, ModContainer container) {
         container.registerConfig(ModConfig.Type.SERVER, RackmountConfig.SPEC);
+        modBus.addListener((net.neoforged.fml.event.config.ModConfigEvent.Reloading e) -> {
+            if (e.getConfig().getSpec() == RackmountConfig.SPEC) {
+                RackmountConfig.markReloaded(); // may be off the main thread: the next server tick applies it
+            }
+        });
         RackmountBlocks.BLOCKS.register(modBus);
         RackmountBlockEntities.TYPES.register(modBus);
         RackmountDataComponents.COMPONENTS.register(modBus);

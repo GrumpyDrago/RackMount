@@ -388,6 +388,52 @@ public final class CraftingGameTests {
                 .thenSucceed();
     }
 
+    /**
+     * A job holding an item whose mod is gone keeps that entry exactly as saved (storage does the
+     * same, DESIGN.md §8.2) instead of dropping it, and is not removed while it holds it.
+     */
+    @GameTest(template = "empty", batch = "crafting9")
+    public static void unreadableJobItemsAreKept(GameTestHelper h) {
+        var registries = h.getLevel().registryAccess();
+        var ops = registries.createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE);
+        CompoundTag gone = new CompoundTag();
+        CompoundTag goneKey = new CompoundTag();
+        goneKey.putString("id", "removedmod:gizmo");
+        gone.put("key", goneKey);
+        gone.putLong("amount", 7);
+        net.minecraft.nbt.ListTag items = CraftingJobs.saveItems(Map.of(key(Items.RAW_IRON), 2L), ops);
+        items.add(gone.copy());
+        CompoundTag job = new CompoundTag();
+        job.putLong("id", 1);
+        job.put("target", ItemKey.CODEC.encodeStart(ops, key(Items.IRON_INGOT)).getOrThrow());
+        job.putLong("amount", 2);
+        job.put("steps", new net.minecraft.nbt.ListTag());
+        job.put("items", items);
+        net.minecraft.nbt.ListTag jobs = new net.minecraft.nbt.ListTag();
+        jobs.add(job);
+        CompoundTag network = new CompoundTag();
+        network.putString("dimension", "minecraft:overworld");
+        network.putLong("pos", 0L);
+        network.put("jobs", jobs);
+        net.minecraft.nbt.ListTag networks = new net.minecraft.nbt.ListTag();
+        networks.add(network);
+        CompoundTag saved = new CompoundTag();
+        saved.put("networks", networks);
+
+        CraftingJobs loaded = CraftingJobs.load(saved, registries);
+        var netKey = new dev.rackmount.world.NetworkKey(net.minecraft.world.level.Level.OVERWORLD, BlockPos.ZERO);
+        h.assertTrue(loaded.jobs(netKey).size() == 1, "the job was dropped");
+        CraftingJobs.Entry entry = loaded.jobs(netKey).get(0);
+        h.assertTrue(entry.holdsUnreadable(), "the unreadable item was not kept");
+        h.assertTrue(entry.job().cancelled(), "a job missing items must be cancelled");
+        h.assertTrue(entry.job().contents().equals(Map.of(key(Items.RAW_IRON), 2L)), "readable items: " + entry.job().contents());
+
+        CompoundTag again = loaded.save(new CompoundTag(), registries);
+        String text = again.toString();
+        h.assertTrue(text.contains("removedmod:gizmo") && text.contains("7L"), "not saved back: " + text);
+        h.succeed();
+    }
+
     // ---- acceptance: cycles are detected ---------------------------------------------------------
 
     @GameTest(template = "empty", batch = "crafting9", timeoutTicks = 400)

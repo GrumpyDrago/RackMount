@@ -43,11 +43,26 @@ public final class CraftingJobs extends SavedData {
         final CraftJob<ItemKey, EncodedPattern> job;
         final UUID requester;
         final String requesterName;
+        /**
+         * Saved items that could not be read (their mod is gone), kept exactly as they were and
+         * saved back, so they come back when the mod does. A job holding any stays (cancelled) until then.
+         */
+        final List<CompoundTag> unreadable;
 
         Entry(CraftJob<ItemKey, EncodedPattern> job, UUID requester, String requesterName) {
+            this(job, requester, requesterName, List.of());
+        }
+
+        Entry(CraftJob<ItemKey, EncodedPattern> job, UUID requester, String requesterName, List<CompoundTag> unreadable) {
             this.job = job;
             this.requester = requester;
             this.requesterName = requesterName;
+            this.unreadable = List.copyOf(unreadable);
+        }
+
+        /** Whether it holds saved items it cannot read; it is kept until they can be. */
+        public boolean holdsUnreadable() {
+            return !unreadable.isEmpty();
         }
 
         public CraftJob<ItemKey, EncodedPattern> job() {
@@ -127,6 +142,11 @@ public final class CraftingJobs extends SavedData {
         for (Entry e : n.jobs) {
             e.job.cancel();
             e.job.takeBuffer().forEach((k, amount) -> drop(level, at, k, amount));
+            if (e.holdsUnreadable()) {
+                // Items whose mod is gone cannot be dropped: log them whole so an admin can restore them.
+                LOGGER.error("Controller at {} broken: crafting job {} held items that cannot be read and are lost: {}",
+                        at, e.job.id(), e.unreadable);
+            }
         }
         setDirty();
     }
@@ -182,11 +202,13 @@ public final class CraftingJobs extends SavedData {
             steps.add(st);
         }
         t.put("steps", steps);
-        t.put("items", saveItems(job.contents(), ops));
+        ListTag items = saveItems(job.contents(), ops);
+        e.unreadable.forEach(raw -> items.add(raw.copy()));
+        t.put("items", items);
         return t;
     }
 
-    static ListTag saveItems(Map<ItemKey, Long> items, com.mojang.serialization.DynamicOps<Tag> ops) {
+    public static ListTag saveItems(Map<ItemKey, Long> items, com.mojang.serialization.DynamicOps<Tag> ops) {
         ListTag list = new ListTag();
         items.forEach((k, v) -> ItemKey.CODEC.encodeStart(ops, k).result().ifPresent(kt -> {
             CompoundTag it = new CompoundTag();
@@ -221,11 +243,12 @@ public final class CraftingJobs extends SavedData {
 
     private static Optional<Entry> loadJob(CompoundTag t, com.mojang.serialization.DynamicOps<Tag> ops) {
         Optional<ItemKey> target = ItemKey.CODEC.parse(ops, t.get("target")).result();
-        Map<ItemKey, Long> items = loadItems(t.getList("items", Tag.TAG_COMPOUND), ops);
+        List<CompoundTag> unreadable = new ArrayList<>();
+        Map<ItemKey, Long> items = loadItems(t.getList("items", Tag.TAG_COMPOUND), ops, unreadable);
         List<Pattern<ItemKey, EncodedPattern>> patterns = new ArrayList<>();
         List<Long> remaining = new ArrayList<>();
         ListTag steps = t.getList("steps", Tag.TAG_COMPOUND);
-        boolean broken = target.isEmpty();
+        boolean broken = target.isEmpty() || !unreadable.isEmpty();
         for (int i = 0; i < steps.size(); i++) {
             CompoundTag st = steps.getCompound(i);
             Optional<EncodedPattern> p = EncodedPattern.CODEC.parse(ops, st.get("pattern")).result().filter(EncodedPattern::valid);
@@ -236,26 +259,37 @@ public final class CraftingJobs extends SavedData {
             patterns.add(CraftingWork.pattern(p.get(), 0, 0));
             remaining.add(st.getLong("remaining"));
         }
-        if (target.isEmpty() && items.isEmpty()) {
+        if (target.isEmpty() && items.isEmpty() && unreadable.isEmpty()) {
             return Optional.empty();
         }
-        ItemKey key = target.orElseGet(() -> items.keySet().iterator().next());
+        ItemKey key = target.or(() -> items.keySet().stream().findFirst()).orElse(null);
+        if (key == null) {
+            // Nothing readable at all: no job can be made, but its items are kept until they can be read.
+            key = new ItemKey(net.minecraft.world.item.Items.BARRIER, net.minecraft.core.component.DataComponentPatch.EMPTY);
+        }
         UUID requester = t.hasUUID("requester") ? t.getUUID("requester") : null;
         CraftJob<ItemKey, EncodedPattern> job = new CraftJob<>(t.getLong("id"), key, t.getLong("amount"), patterns,
                 remaining, items, t.getLong("total"), t.getBoolean("cancelled") || broken);
         if (broken) {
-            LOGGER.warn("Crafting job {} could not be fully loaded; it is cancelled and returns its items", job.id());
+            LOGGER.warn("Crafting job {} could not be fully loaded; it is cancelled and returns its items{}", job.id(),
+                    unreadable.isEmpty() ? "" : " (" + unreadable.size() + " unreadable item entries are kept until they can be read)");
         }
-        return Optional.of(new Entry(job, requester, t.getString("requester_name")));
+        return Optional.of(new Entry(job, requester, t.getString("requester_name"), unreadable));
     }
 
-    static Map<ItemKey, Long> loadItems(ListTag list, com.mojang.serialization.DynamicOps<Tag> ops) {
+    /** Reads saved items; entries it cannot read go to {@code unreadable} unchanged (never dropped). */
+    static Map<ItemKey, Long> loadItems(ListTag list, com.mojang.serialization.DynamicOps<Tag> ops,
+                                        List<CompoundTag> unreadable) {
         Map<ItemKey, Long> items = new LinkedHashMap<>();
         for (int i = 0; i < list.size(); i++) {
             CompoundTag it = list.getCompound(i);
             long amount = it.getLong("amount");
-            ItemKey.CODEC.parse(ops, it.get("key")).result().filter(k -> amount > 0)
-                    .ifPresent(k -> items.merge(k, amount, Long::sum));
+            Optional<ItemKey> key = ItemKey.CODEC.parse(ops, it.get("key")).result();
+            if (key.isPresent() && amount > 0) {
+                items.merge(key.get(), amount, Long::sum);
+            } else if (amount > 0) {
+                unreadable.add(it.copy());
+            }
         }
         return items;
     }

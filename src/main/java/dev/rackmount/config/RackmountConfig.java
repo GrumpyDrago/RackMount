@@ -113,19 +113,23 @@ public final class RackmountConfig {
                 .defineInRange("rebuildMaxDelayTicks", 20, 0, 1_200);
         b.pop();
 
-        b.comment("Network threads (DESIGN.md section 14.2). Thread count applies on the next server start.").push("runtime");
+        b.comment("Network threads (DESIGN.md section 14.2). The four thread settings apply on the next server start.").push("runtime");
         NETWORK_THREADS = b
                 .comment("Worker threads that run networks. Each network stays on one thread.")
+                .worldRestart()
                 .defineInRange("networkThreads", 2, 1, 64);
         MAX_CATCH_UP_TICKS = b
                 .comment("Most missed ticks a lagging network runs at once; the rest are dropped.")
+                .worldRestart()
                 .defineInRange("maxCatchUpTicks", 20, 1, 1_200);
         NETWORK_POLL_MILLIS = b
                 .comment("A busy network thread looks for new ticks and commands this often, in milliseconds, so the",
                         "main thread never has to wake it (a system call). Queries still wake it at once.")
+                .worldRestart()
                 .defineInRange("networkPollMillis", 5, 1, 20);
         NETWORK_SLEEP_AFTER_MILLIS = b
                 .comment("A network thread idle this long stops polling until the main thread wakes it.")
+                .worldRestart()
                 .defineInRange("networkSleepAfterMillis", 2_000, 50, 60_000);
         EFFECT_BUDGET_MICROS = b
                 .comment("Main-thread time per tick for applying network results to the world, in microseconds.")
@@ -326,7 +330,8 @@ public final class RackmountConfig {
                 .comment("Time a plan may take before it is reported as too complex (ms).")
                 .defineInRange("planTimeMillis", 50, 1, 60_000);
         PLANNER_THREADS = b
-                .comment("Threads that plan crafting requests.")
+                .comment("Threads that plan crafting requests. Applies on the next server start.")
+                .worldRestart()
                 .defineInRange("plannerThreads", 1, 1, 16);
         MAX_CRAFT_REQUEST = b
                 .comment("Most items one crafting request may ask for.")
@@ -388,6 +393,21 @@ public final class RackmountConfig {
     }
 
     private RackmountConfig() {
+    }
+
+    private static final java.util.concurrent.atomic.AtomicBoolean RELOADED = new java.util.concurrent.atomic.AtomicBoolean();
+
+    /**
+     * Any thread: the config file changed while the server runs ({@code ModConfigEvent.Reloading}
+     * fires off the main thread). The next server tick applies it ({@link #takeReloaded()}).
+     */
+    public static void markReloaded() {
+        RELOADED.set(true);
+    }
+
+    /** Main thread: whether the config changed since the last call. */
+    public static boolean takeReloaded() {
+        return RELOADED.getAndSet(false);
     }
 
     public static PortBudget.Config ports() {

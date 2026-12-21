@@ -333,6 +333,26 @@ class NetworkRuntimeTest {
         assertTrue(errors.isEmpty(), errors.toString());
     }
 
+    /**
+     * The game ticking much faster than the thread polls ({@code /tick sprint}): a network half of
+     * maxCatchUpTicks behind is woken by the tick, so it drops nothing.
+     */
+    @Test
+    void aFastGameWakesAThreadThatFallsBehind() throws Exception {
+        long never = TimeUnit.SECONDS.toNanos(30);
+        runtime = new NetworkRuntime<>(1, 20, never, never, "test-net", (st, tick) -> st.ticks.add(tick), errors::add,
+                System::nanoTime);
+        NetworkHost<State> host = runtime.start(1, new State(), 0);
+        for (long t = 1; t <= 500; t++) {
+            runtime.tick(host, t);
+            java.util.concurrent.locks.LockSupport.parkNanos(1_000_000); // 1,000 ticks a second
+        }
+        long[] stats = await(runtime.tickStats(host));
+        assertEquals(500, stats[0] + stats[1], "every tick run or dropped");
+        assertEquals(0, stats[1], "ticks dropped while the game sprinted");
+        assertTrue(errors.isEmpty(), errors.toString());
+    }
+
     /** Asleep, the thread polls no more (parked until woken): only the tick itself can wake it. */
     @Test
     void aTickWakesASleepingThread() throws Exception {

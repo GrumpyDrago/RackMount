@@ -106,7 +106,7 @@ public final class InterfaceWork {
             topologyChanged = false;
             Set<BlockPos> present = new HashSet<>();
             for (BlockPos pos : running.topology.positions(NodeKind.RACK)) {
-                if (level.getBlockEntity(pos) instanceof InterfaceRackBlockEntity) {
+                if (LoadedBlocks.blockEntity(level, pos) instanceof InterfaceRackBlockEntity) {
                     present.add(pos);
                     racks.computeIfAbsent(pos, p -> new State());
                 }
@@ -114,7 +114,7 @@ public final class InterfaceWork {
             racks.keySet().retainAll(present);
         }
         racks.forEach((pos, st) -> {
-            if (!(level.getBlockEntity(pos) instanceof InterfaceRackBlockEntity rack) || !online(level, pos)) {
+            if (!(LoadedBlocks.blockEntity(level, pos) instanceof InterfaceRackBlockEntity rack) || !online(level, pos)) {
                 return;
             }
             if (!st.importing && now >= st.nextImport && rack.hasImports()) {
@@ -127,7 +127,7 @@ public final class InterfaceWork {
     }
 
     private static boolean online(ServerLevel level, BlockPos pos) {
-        BlockState state = level.getBlockState(pos);
+        BlockState state = LoadedBlocks.blockState(level, pos);
         return state.hasProperty(RackStatus.PROPERTY) && state.getValue(RackStatus.PROPERTY) == RackStatus.ONLINE;
     }
 
@@ -343,7 +343,7 @@ public final class InterfaceWork {
      * gone. Fluids and chemicals without a rack cannot be dropped: they are logged as lost.
      */
     static void toBuffer(ServerLevel level, BlockPos pos, Transit t) {
-        InterfaceRackBlockEntity rack = level.isLoaded(pos) && level.getBlockEntity(pos) instanceof InterfaceRackBlockEntity r
+        InterfaceRackBlockEntity rack = LoadedBlocks.blockEntity(level, pos) instanceof InterfaceRackBlockEntity r
                 ? r : null;
         t.items().forEach((key, count) -> {
             long left = count;

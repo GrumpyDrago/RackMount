@@ -360,4 +360,103 @@ public final class SecurityGameTests {
                 && back.placer(new BlockPos(7, 8, 9)).equals(Optional.of(Placers.FAKE_PLAYER)), "placers lost");
         h.succeed();
     }
+
+    // ---- a Security Rack rules until it is broken (DESIGN.md §10) ---------------------------------
+
+    private static final UUID OWNER = UUID.fromString("00000000-0000-4000-8000-0000000000a1");
+    private static final UUID STRANGER = UUID.fromString("00000000-0000-4000-8000-0000000000b2");
+
+    private static boolean secured(GameTestHelper h) {
+        var policy = manager(h).policyAt(h.absolutePos(CONTROLLER));
+        return policy.secured() && policy.allows(OWNER, Permission.VIEW) && !policy.allows(STRANGER, Permission.VIEW);
+    }
+
+    /**
+     * The Security Rack six chunks from the Controller, outside every chunk the test keeps loaded.
+     * Once its chunk unloads it is absent from the network (§4), yet the network stays secured and a
+     * stranger's block still stays disconnected. Found in the debug pass: the network opened up.
+     */
+    // Its own batch: the cable leaves the test's area and would cross a neighbouring test's.
+    @GameTest(template = "empty", batch = "security_away", timeoutTicks = 1200)
+    public static void unloadedSecurityRackStillRules(GameTestHelper h) {
+        BlockPos far = new BlockPos(97, 1, 1);
+        BlockPos intruder = new BlockPos(1, 2, 1);
+        java.util.Set<net.minecraft.world.level.ChunkPos> added = new java.util.LinkedHashSet<>();
+        for (int x = 0; x <= far.getX() + 8; x += 8) {
+            var c = new net.minecraft.world.level.ChunkPos(h.absolutePos(new BlockPos(Math.min(x, far.getX()), 1, 1)));
+            if (h.getLevel().setChunkForced(c.x, c.z, true)) {
+                added.add(c); // the test's own chunks are forced by the framework already: leave those
+            }
+        }
+        h.setBlock(CONTROLLER, RackmountBlocks.CONTROLLER.get());
+        for (int x = 2; x < far.getX(); x++) {
+            h.setBlock(new BlockPos(x, 1, 1), RackmountBlocks.cable(dev.rackmount.core.network.NodeColor.NONE));
+        }
+        h.setBlock(far, RackmountBlocks.SECURITY_RACK.get());
+        ((SecurityRackBlockEntity) h.getBlockEntity(far)).setOwner(new CardHolder(OWNER, "owner"));
+        RuntimeGameTests.powerEachTick(h, CONTROLLER);
+        BlockPos farAbs = h.absolutePos(far);
+        h.startSequence()
+                .thenWaitUntil(() -> h.assertTrue(secured(h), "network not secured yet"))
+                .thenExecute(() -> added.forEach(c -> h.getLevel().setChunkForced(c.x, c.z, false)))
+                // The GameTest server never has spare time in a tick, so the chunk's Unload event (and
+                // the rebuild it starts) never comes; the intruder's block starts one instead, which
+                // judges the rules again while the rack cannot be read.
+                .thenWaitUntil(() -> h.assertFalse(h.getLevel().isLoaded(farAbs), "the Security Rack's chunk is still loaded"))
+                .thenExecute(() -> {
+                    Placers.get(h.getLevel()).set(h.absolutePos(intruder), STRANGER);
+                    h.setBlock(intruder, RackmountBlocks.LOAD_BANK_RACK.get());
+                })
+                .thenWaitUntil(() -> disconnected(h, intruder))
+                .thenExecute(() -> {
+                    h.assertTrue(secured(h), "the network opened up while its Security Rack's chunk is unloaded");
+                    // The line is outside the test's area, which is all the framework clears.
+                    for (int x = 2; x <= far.getX(); x++) {
+                        h.setBlock(new BlockPos(x, 1, 1), net.minecraft.world.level.block.Blocks.AIR);
+                    }
+                })
+                .thenSucceed();
+    }
+
+    /**
+     * Cutting the cable to the Security Rack keeps it ruling (with its current cards); the memory
+     * survives a save; breaking the rack opens the network.
+     */
+    @GameTest(template = "empty", batch = "security8", timeoutTicks = 400)
+    public static void securityRackRulesUntilBroken(GameTestHelper h) {
+        BlockPos cable = new BlockPos(2, 1, 1);
+        BlockPos rack = new BlockPos(3, 1, 1);
+        h.setBlock(CONTROLLER, RackmountBlocks.CONTROLLER.get());
+        h.setBlock(cable, RackmountBlocks.cable(dev.rackmount.core.network.NodeColor.NONE));
+        h.setBlock(rack, RackmountBlocks.SECURITY_RACK.get());
+        ((SecurityRackBlockEntity) h.getBlockEntity(rack)).setOwner(new CardHolder(OWNER, "owner"));
+        RuntimeGameTests.powerEachTick(h, CONTROLLER);
+        h.startSequence()
+                .thenWaitUntil(() -> h.assertTrue(secured(h), "network not secured yet"))
+                .thenExecute(() -> h.setBlock(cable, net.minecraft.world.level.block.Blocks.AIR))
+                .thenWaitUntil(() -> h.assertTrue(manager(h).networkAt(h.absolutePos(CONTROLLER))
+                        .map(n -> !n.topology().contains(h.absolutePos(rack))).orElse(false), "rack still connected"))
+                .thenExecute(() -> {
+                    h.assertTrue(secured(h), "cutting the cable opened the network");
+                    // Cards changed on the cut-off rack still apply.
+                    ((SecurityRackBlockEntity) h.getBlockEntity(rack)).slots().setItem(0,
+                            AccessCardItem.bound(RackmountItems.ACCESS_CARD.get(), new CardHolder(STRANGER, "stranger"),
+                                    Permission.mask(Permission.VIEW)));
+                })
+                .thenWaitUntil(() -> h.assertTrue(manager(h).policyAt(h.absolutePos(CONTROLLER)).allows(STRANGER, Permission.VIEW),
+                        "a card added to the cut-off rack does not apply"))
+                .thenExecute(() -> {
+                    var registries = h.getLevel().registryAccess();
+                    var memory = dev.rackmount.world.SecurityMemory.get(h.getLevel());
+                    var loaded = dev.rackmount.world.SecurityMemory.load(memory.save(new CompoundTag(), registries), registries);
+                    h.assertTrue(loaded.get(h.absolutePos(CONTROLLER)).equals(memory.get(h.absolutePos(CONTROLLER)))
+                            && loaded.get(h.absolutePos(CONTROLLER)).isPresent(), "memory not saved exactly");
+                    h.setBlock(rack, net.minecraft.world.level.block.Blocks.AIR);
+                })
+                .thenWaitUntil(() -> h.assertFalse(manager(h).policyAt(h.absolutePos(CONTROLLER)).secured(),
+                        "still secured after the Security Rack was broken"))
+                .thenExecute(() -> h.assertTrue(dev.rackmount.world.SecurityMemory.get(h.getLevel())
+                        .get(h.absolutePos(CONTROLLER)).isEmpty(), "the broken rack is still remembered"))
+                .thenSucceed();
+    }
 }

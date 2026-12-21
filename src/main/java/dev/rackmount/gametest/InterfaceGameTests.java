@@ -451,4 +451,68 @@ public final class InterfaceGameTests {
         }
         return n;
     }
+
+    // ---- chunks: a running network never keeps a chunk loaded (DESIGN.md §4) ---------------------------
+
+    /** Chunk loads seen since the listener was added, by chunk (ChunkEvent.Load may fire off-thread). */
+    private static final java.util.Map<Long, Integer> CHUNK_LOADS = new java.util.concurrent.ConcurrentHashMap<>();
+    private static boolean listening;
+
+    private static void listenForChunkLoads() {
+        if (!listening) {
+            listening = true;
+            net.neoforged.neoforge.common.NeoForge.EVENT_BUS.addListener(
+                    (net.neoforged.neoforge.event.level.ChunkEvent.Load e) ->
+                            CHUNK_LOADS.merge(e.getChunk().getPos().toLong(), 1, Integer::sum));
+        }
+    }
+
+    /**
+     * An Interface Rack six chunks from the Controller (outside every chunk the test keeps loaded):
+     * once its chunk unloads, the network treats it as absent and never loads it again. Found in the
+     * debug pass: per-tick lookups added a load ticket each tick, so such a chunk never unloaded.
+     */
+    @GameTest(template = "empty", batch = "unload", timeoutTicks = 1200)
+    public static void farRackChunkUnloadsAndStaysUnloaded(GameTestHelper h) {
+        listenForChunkLoads();
+        BlockPos far = new BlockPos(97, 1, 1);
+        // Keep the whole line loaded while the network forms; released once the far rack is online.
+        java.util.Set<net.minecraft.world.level.ChunkPos> forced = new java.util.LinkedHashSet<>();
+        for (int x = 0; x <= far.getX(); x += 8) {
+            forced.add(new net.minecraft.world.level.ChunkPos(h.absolutePos(new BlockPos(x, 1, 1))));
+        }
+        forced.add(new net.minecraft.world.level.ChunkPos(h.absolutePos(far)));
+        java.util.Set<net.minecraft.world.level.ChunkPos> added = new java.util.LinkedHashSet<>();
+        for (var c : forced) {
+            if (h.getLevel().setChunkForced(c.x, c.z, true)) {
+                added.add(c); // the test's own chunks are already forced by the framework: leave those
+            }
+        }
+        h.setBlock(CONTROLLER, RackmountBlocks.CONTROLLER.get());
+        for (int x = 2; x < far.getX(); x++) {
+            h.setBlock(new BlockPos(x, 1, 1), RackmountBlocks.cable(dev.rackmount.core.network.NodeColor.NONE));
+        }
+        h.setBlock(far, RackmountBlocks.INTERFACE_RACK.get().defaultBlockState().setValue(InterfaceRackBlock.FACING, Direction.EAST));
+        RuntimeGameTests.powerEachTick(h, CONTROLLER);
+        BlockPos farAbs = h.absolutePos(far);
+        long farChunk = new net.minecraft.world.level.ChunkPos(farAbs).toLong();
+        int[] loadsBefore = {0};
+        h.startSequence()
+                .thenWaitUntil(() -> h.assertBlockProperty(far, dev.rackmount.content.block.RackStatus.PROPERTY,
+                        dev.rackmount.content.block.RackStatus.ONLINE))
+                .thenExecute(() -> added.forEach(c -> h.getLevel().setChunkForced(c.x, c.z, false)))
+                .thenWaitUntil(() -> h.assertFalse(h.getLevel().isLoaded(farAbs), "the far rack's chunk is still loaded"))
+                .thenExecute(() -> loadsBefore[0] = CHUNK_LOADS.getOrDefault(farChunk, 0))
+                .thenIdle(100)
+                .thenExecute(() -> {
+                    int loads = CHUNK_LOADS.getOrDefault(farChunk, 0) - loadsBefore[0];
+                    h.assertTrue(loads == 0, "the far chunk was loaded again " + loads + " times");
+                    h.assertFalse(h.getLevel().isLoaded(farAbs), "the far chunk is loaded again");
+                    // The line is outside the test's area, which is all the framework clears.
+                    for (int x = 2; x <= far.getX(); x++) {
+                        h.setBlock(new BlockPos(x, 1, 1), net.minecraft.world.level.block.Blocks.AIR);
+                    }
+                })
+                .thenSucceed();
+    }
 }

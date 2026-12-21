@@ -155,7 +155,7 @@ final class MachineWork {
     private void syncRacks(ServerLevel level, RuntimeService service) {
         Set<BlockPos> present = new HashSet<>();
         for (BlockPos pos : running.topology.positions(NodeKind.RACK)) {
-            if (level.getBlockEntity(pos) instanceof MachineRackBlockEntity) {
+            if (LoadedBlocks.blockEntity(level, pos) instanceof MachineRackBlockEntity) {
                 present.add(pos);
                 racks.computeIfAbsent(pos, p -> new Entry());
             }
@@ -204,7 +204,8 @@ final class MachineWork {
     }
 
     private static Optional<MachineRackBlockEntity> lookup(ServerLevel level, BlockPos pos) {
-        return level.getBlockEntity(pos) instanceof MachineRackBlockEntity r ? Optional.of(r) : Optional.empty();
+        // Never load a chunk: a rack in an unloaded chunk is absent (DESIGN.md §4).
+        return LoadedBlocks.blockEntity(level, pos) instanceof MachineRackBlockEntity r ? Optional.of(r) : Optional.empty();
     }
 
     private Optional<MachineRackBlockEntity> rack(ServerLevel level, BlockPos pos) {
@@ -848,7 +849,7 @@ final class MachineWork {
     /** The network stopped or the racks left it. */
     static void showOffline(ServerLevel level, Iterable<BlockPos> positions) {
         for (BlockPos pos : positions) {
-            if (level.getBlockEntity(pos) instanceof MachineRackBlockEntity r) {
+            if (LoadedBlocks.blockEntity(level, pos) instanceof MachineRackBlockEntity r) {
                 r.show(MachineStatus.OFFLINE, 0);
             }
         }

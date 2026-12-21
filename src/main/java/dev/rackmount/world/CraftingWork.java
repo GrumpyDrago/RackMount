@@ -126,7 +126,7 @@ final class CraftingWork {
         List<Compute> computeInfo = new ArrayList<>();
         long order = 0;
         for (BlockPos pos : running.topology.positions(NodeKind.RACK)) {
-            var be = level.getBlockEntity(pos);
+            var be = LoadedBlocks.blockEntity(level, pos); // never loads a chunk (§4)
             if (be instanceof PatternRackBlockEntity rack && power.isPowered(pos)) {
                 for (EncodedPattern p : rack.patterns()) {
                     patterns.add(pattern(p, rack.patternPriority(), order++));
@@ -256,7 +256,7 @@ final class CraftingWork {
     private Map<BlockPos, ComputeRackBlockEntity> computes(ServerLevel level, PowerSnapshot<BlockPos> power) {
         Map<BlockPos, ComputeRackBlockEntity> out = new LinkedHashMap<>();
         for (BlockPos pos : computeRacks) {
-            if (level.getBlockEntity(pos) instanceof ComputeRackBlockEntity rack && power.isPowered(pos)) {
+            if (LoadedBlocks.blockEntity(level, pos) instanceof ComputeRackBlockEntity rack && power.isPowered(pos)) {
                 out.put(pos, rack);
             }
         }
@@ -449,7 +449,7 @@ final class CraftingWork {
         CraftingJobs.get(level.getServer()).changed();
         states.clear();
         for (BlockPos pos : running.topology.positions(NodeKind.RACK)) {
-            if (level.getBlockEntity(pos) instanceof ComputeRackBlockEntity rack) {
+            if (LoadedBlocks.blockEntity(level, pos) instanceof ComputeRackBlockEntity rack) {
                 rack.setRunningJobs(0);
             }
         }
@@ -465,6 +465,9 @@ final class CraftingWork {
         CraftingJobs data = CraftingJobs.get(level.getServer());
         Map<ItemKey, Long> items = job.takeBuffer();
         if (items.isEmpty()) {
+            if (e.holdsUnreadable()) {
+                return; // kept until its mod is back and they can be returned (CraftingJobs.Entry)
+            }
             data.remove(running.key, job.id());
             states.remove(job.id());
             notify(level, e, job.cancelled() ? "message.rackmount.craft.cancelled" : "message.rackmount.craft.done");

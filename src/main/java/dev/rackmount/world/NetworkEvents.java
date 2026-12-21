@@ -46,11 +46,29 @@ public final class NetworkEvents {
                 dev.rackmount.data.ServerTypes.refresh()); // the config is loaded now: apply its allow/deny lists
     }
 
+    /**
+     * The server config file changed (main thread, next tick): running networks take the new power,
+     * port and machine numbers now, and the server type allow/deny lists apply (DESIGN.md §11).
+     */
+    static void configReloaded(net.minecraft.server.MinecraftServer server) {
+        dev.rackmount.data.ServerTypes.refresh();
+        sendServerTypes(server.getPlayerList().getPlayers().stream());
+        int networks = 0;
+        for (NetworkManager manager : NetworkManager.all()) {
+            networks += manager.configChanged();
+        }
+        com.mojang.logging.LogUtils.getLogger().info("Rackmount config reloaded; applied to {} running networks", networks);
+    }
+
     /** A player joined or datapacks reloaded: send the server types (only to clients that know the channel). */
     private static void onDatapackSync(net.neoforged.neoforge.event.OnDatapackSyncEvent event) {
+        sendServerTypes(event.getRelevantPlayers());
+    }
+
+    private static void sendServerTypes(java.util.stream.Stream<net.minecraft.server.level.ServerPlayer> players) {
         dev.rackmount.packet.ServerTypesPayload payload =
                 new dev.rackmount.packet.ServerTypesPayload(dev.rackmount.data.ServerTypes.all());
-        event.getRelevantPlayers().forEach(player -> {
+        players.forEach(player -> {
             if (player.connection.hasChannel(dev.rackmount.packet.ServerTypesPayload.TYPE)) {
                 net.neoforged.neoforge.network.PacketDistributor.sendToPlayer(player, payload);
             }
@@ -88,6 +106,9 @@ public final class NetworkEvents {
             } else {
                 manager.chunkUnloaded(change.pos());
             }
+        }
+        if (dev.rackmount.config.RackmountConfig.takeReloaded()) {
+            configReloaded(event.getServer());
         }
         for (NetworkManager manager : NetworkManager.all()) {
             manager.tick(service);

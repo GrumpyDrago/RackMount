@@ -65,7 +65,7 @@ final class StorageMounts {
         Map<UUID, List<Want>> candidates = new LinkedHashMap<>();
         states.clear();
         for (BlockPos pos : running.topology.positions(NodeKind.RACK)) {
-            if (!(level.getBlockEntity(pos) instanceof StorageRackBlockEntity rack)) {
+            if (!(LoadedBlocks.blockEntity(level, pos) instanceof StorageRackBlockEntity rack)) {
                 continue;
             }
             ServerSlotState[] slotStates = new ServerSlotState[StorageRackBlockEntity.SLOTS];
@@ -156,7 +156,7 @@ final class StorageMounts {
 
     private void push(ServerLevel level) {
         states.forEach((pos, slotStates) -> {
-            if (level.getBlockEntity(pos) instanceof StorageRackBlockEntity rack) {
+            if (LoadedBlocks.blockEntity(level, pos) instanceof StorageRackBlockEntity rack) {
                 rack.setSlotStates(slotStates);
             }
         });
@@ -167,7 +167,7 @@ final class StorageMounts {
         ServerSlotState[] offline = new ServerSlotState[StorageRackBlockEntity.SLOTS];
         Arrays.fill(offline, ServerSlotState.OFFLINE);
         for (BlockPos pos : topology.positions(NodeKind.RACK)) {
-            if (level.isLoaded(pos) && level.getBlockEntity(pos) instanceof StorageRackBlockEntity rack) {
+            if (LoadedBlocks.blockEntity(level, pos) instanceof StorageRackBlockEntity rack) {
                 rack.setSlotStates(offline);
             }
         }

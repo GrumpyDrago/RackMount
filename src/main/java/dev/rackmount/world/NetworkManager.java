@@ -332,7 +332,7 @@ public final class NetworkManager {
         List<PortBudget.Consumer<BlockPos>> portUsers = new ArrayList<>();
         long capacity = RackmountConfig.CONTROLLER_BUFFER.get();
         for (BlockPos pos : t.positions(NodeKind.RACK)) {
-            BlockEntity be = level.getBlockEntity(pos);
+            BlockEntity be = LoadedBlocks.blockEntity(level, pos); // never loads a chunk (§4)
             if (be instanceof RackBlockEntity rack) {
                 racks.add(rack);
                 portUsers.add(new PortBudget.Consumer<>(pos, rack.ports(), rack.priority(), rack.addedAt()));
@@ -368,6 +368,15 @@ public final class NetworkManager {
                 RackmountConfig.SLEEP_IDLE_FRACTION.get(), RackmountConfig.WAKE_TICKS.get(),
                 RackmountConfig.SPEED_MULTIPLIER.get()), RackmountConfig.MACHINE_STATUS_TICKS.get());
         r.machines.topologyChanged = true; // idle draws may have changed: tell the network again
+    }
+
+    /** The config changed: every running network recomputes its power, ports and machine settings. Returns how many. */
+    int configChanged() {
+        requireMainThread(level);
+        for (Running r : running.values()) {
+            r.powerDirty = true;
+        }
+        return running.size();
     }
 
     /** A Machine Rack's slots or settings changed: look at its recipe again next tick. */
@@ -435,21 +444,63 @@ public final class NetworkManager {
     }
 
     private SecurityPolicy policy(NetworkIndex.Network<BlockPos> n) {
-        return policies.computeIfAbsent(n.id(), id -> primarySecurity(n.topology())
-                .map(SecurityRackBlockEntity::policy).orElse(SecurityPolicy.OPEN));
+        return policies.computeIfAbsent(n.id(), id -> ruler(n.topology()).map(Ruler::policy).orElse(SecurityPolicy.OPEN));
     }
 
-    /** The Security Rack that rules a component: the oldest one (one per network; DESIGN.md §3.1). */
-    private Optional<SecurityRackBlockEntity> primarySecurity(Topology<BlockPos> t) {
+    /** The Security Rack that rules a component and its rules. */
+    private record Ruler(BlockPos rack, SecurityPolicy policy) {
+    }
+
+    /**
+     * Who rules a component (DESIGN.md §10): the oldest Security Rack (ties by position) among the
+     * loaded ones in it and the one its Controller remembers ({@link SecurityMemory}). A network's
+     * Security Rack keeps ruling it until the rack is broken: while its chunk is unloaded (a rack in
+     * an unloaded chunk is absent, §4) by its remembered rules, and while it is cut off by its
+     * current ones. Only a rack found gone (its chunk loaded) is forgotten.
+     */
+    private Optional<Ruler> ruler(Topology<BlockPos> t) {
         SecurityRackBlockEntity best = null;
         for (BlockPos pos : t.positions(NodeKind.RACK)) {
-            if (level.getBlockEntity(pos) instanceof SecurityRackBlockEntity rack
-                    && (best == null || rack.addedAt() < best.addedAt()
-                    || (rack.addedAt() == best.addedAt() && pos.asLong() < best.getBlockPos().asLong()))) {
+            if (LoadedBlocks.blockEntity(level, pos) instanceof SecurityRackBlockEntity rack
+                    && (best == null || older(rack.addedAt(), pos, best.addedAt(), best.getBlockPos()))) {
                 best = rack;
             }
         }
-        return Optional.ofNullable(best);
+        SecurityMemory memory = SecurityMemory.get(level);
+        SecurityMemory.Entry away = null; // a remembered rack in an unloaded chunk
+        for (BlockPos controller : t.controllers()) {
+            SecurityMemory.Entry e = memory.get(controller).orElse(null);
+            if (e == null) {
+                continue;
+            }
+            if (!level.isLoaded(e.rack())) {
+                if (away == null || older(e.addedAt(), e.rack(), away.addedAt(), away.rack())) {
+                    away = e;
+                }
+            } else if (LoadedBlocks.blockEntity(level, e.rack()) instanceof SecurityRackBlockEntity rack
+                    && rack.addedAt() == e.addedAt()) {
+                if (best == null || older(rack.addedAt(), rack.getBlockPos(), best.addedAt(), best.getBlockPos())) {
+                    best = rack; // still there but cut off: it still rules, with its current cards
+                }
+            } else {
+                memory.forget(controller); // broken (or replaced by another rack)
+            }
+        }
+        if (away != null && (best == null || older(away.addedAt(), away.rack(), best.addedAt(), best.getBlockPos()))) {
+            return Optional.of(new Ruler(away.rack(), away.policy()));
+        }
+        if (best == null) {
+            return Optional.empty();
+        }
+        SecurityPolicy policy = best.policy();
+        for (BlockPos controller : t.controllers()) {
+            memory.remember(controller, best.getBlockPos(), best.addedAt(), policy);
+        }
+        return Optional.of(new Ruler(best.getBlockPos(), policy));
+    }
+
+    private static boolean older(long addedAt, BlockPos pos, long otherAddedAt, BlockPos otherPos) {
+        return addedAt < otherAddedAt || (addedAt == otherAddedAt && pos.asLong() < otherPos.asLong());
     }
 
     /**
@@ -458,19 +509,19 @@ public final class NetworkManager {
      * are authorized.
      */
     private Set<BlockPos> unauthorized(Topology<BlockPos> component) {
-        Optional<SecurityRackBlockEntity> primary = primarySecurity(component);
-        if (primary.isEmpty()) {
+        Optional<Ruler> found = ruler(component);
+        if (found.isEmpty()) {
             return Set.of();
         }
-        BlockPos ruler = primary.get().getBlockPos();
-        SecurityPolicy policy = primary.get().policy();
+        BlockPos ruler = found.get().rack();
+        SecurityPolicy policy = found.get().policy();
         Placers placers = Placers.get(level);
         Set<BlockPos> out = new HashSet<>();
         for (BlockPos pos : component.nodes()) {
             if (pos.equals(ruler)) {
                 continue;
             }
-            if (level.getBlockEntity(pos) instanceof SecurityRackBlockEntity) {
+            if (LoadedBlocks.blockEntity(level, pos) instanceof SecurityRackBlockEntity) {
                 out.add(pos); // only one Security Rack per network
                 continue;
             }
@@ -567,10 +618,10 @@ public final class NetworkManager {
         BlockPos best = null;
         double bestDist = range * range;
         for (BlockPos pos : r.topology.positions(NodeKind.RACK)) {
-            if (!(level.getBlockEntity(pos) instanceof AccessPointRackBlockEntity)) {
+            if (!(LoadedBlocks.blockEntity(level, pos) instanceof AccessPointRackBlockEntity)) {
                 continue;
             }
-            BlockState state = level.getBlockState(pos);
+            BlockState state = LoadedBlocks.blockState(level, pos);
             if (!state.hasProperty(RackStatus.PROPERTY) || state.getValue(RackStatus.PROPERTY) != RackStatus.ONLINE) {
                 continue;
             }
@@ -738,6 +789,7 @@ public final class NetworkManager {
         }
         MachineGroups.get(level.getServer()).removeNetwork(new NetworkKey(level.dimension(), pos.immutable()));
         CraftingJobs.get(level.getServer()).removeNetwork(new NetworkKey(level.dimension(), pos.immutable()), level);
+        SecurityMemory.get(level).forget(pos);
         // A running network drops its record when it stops and finds the Controller gone.
     }
 
@@ -824,14 +876,14 @@ public final class NetworkManager {
     }
 
     private void setControllerStatus(BlockPos pos, ControllerStatus status) {
-        BlockState state = level.getBlockState(pos);
+        BlockState state = LoadedBlocks.blockState(level, pos); // never loads a chunk to show a status (§4)
         if (state.getBlock() instanceof ControllerBlock && state.getValue(ControllerBlock.STATUS) != status) {
             level.setBlock(pos, state.setValue(ControllerBlock.STATUS, status), Block.UPDATE_CLIENTS);
         }
     }
 
     private void setRackStatus(BlockPos pos, RackStatus status) {
-        BlockState state = level.getBlockState(pos);
+        BlockState state = LoadedBlocks.blockState(level, pos); // never loads a chunk to show a status (§4)
         if (state.hasProperty(RackStatus.PROPERTY) && state.getValue(RackStatus.PROPERTY) != status) {
             level.setBlock(pos, state.setValue(RackStatus.PROPERTY, status), Block.UPDATE_CLIENTS);
         }

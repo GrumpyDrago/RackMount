@@ -409,4 +409,37 @@ public final class PowerGameTests {
                 })
                 .thenSucceed();
     }
+
+    // ---- config reload -------------------------------------------------------------------------------
+
+    /**
+     * A running network takes a changed config without a rebuild (found in game: it kept the old
+     * draws until a rack changed). Its own batch: the changed value is global while the test runs.
+     */
+    @GameTest(template = "empty", batch = "config", timeoutTicks = 200)
+    public static void configReloadReachesRunningNetworks(GameTestHelper h) {
+        long before = draw();
+        long after = Math.max(1, before / 2);
+        h.setBlock(CONTROLLER, RackmountBlocks.CONTROLLER.get());
+        h.setBlock(new BlockPos(2, 1, 1), RackmountBlocks.LOAD_BANK_RACK.get());
+        long[] feed = {0};
+        feedEachTick(h, feed);
+        h.startSequence()
+                .thenWaitUntil(() -> host(h))
+                .thenExecute(() -> feed[0] = infrastructure() + before)
+                .thenWaitUntil(() -> h.assertTrue(power(h).draw() == infrastructure() + before,
+                        "draw " + power(h).draw() + " before the reload"))
+                .thenExecute(() -> {
+                    RackmountConfig.LOAD_BANK_DRAW.set(after);
+                    RackmountConfig.markReloaded(); // what ModConfigEvent.Reloading does
+                })
+                .thenWaitUntil(() -> h.assertTrue(power(h).draw() == infrastructure() + after,
+                        "draw " + power(h).draw() + " after the reload, expected " + (infrastructure() + after)))
+                .thenExecute(() -> {
+                    RackmountConfig.LOAD_BANK_DRAW.set(before);
+                    RackmountConfig.markReloaded();
+                })
+                .thenWaitUntil(() -> h.assertTrue(power(h).draw() == infrastructure() + before, "draw not restored"))
+                .thenSucceed();
+    }
 }

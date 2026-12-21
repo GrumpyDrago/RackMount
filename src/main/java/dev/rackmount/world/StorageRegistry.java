@@ -113,13 +113,19 @@ public final class StorageRegistry extends SavedData {
         return e == null || e.checkedOutBy == 0 ? Optional.empty() : Optional.of(e.checkedOutBy);
     }
 
+    /** Asked every tick: a count, not a scan of every unit (a world may hold thousands; DESIGN.md §16.6). */
     public boolean anyCheckedOut() {
-        for (Entry e : entries.values()) {
-            if (e.checkedOutBy != 0) {
-                return true;
-            }
+        return checkedOut > 0;
+    }
+
+    /** Units checked out now. Changed only by {@link #setCheckedOut}. */
+    private int checkedOut;
+
+    private void setCheckedOut(Entry e, long networkId) {
+        if ((e.checkedOutBy != 0) != (networkId != 0)) {
+            checkedOut += networkId != 0 ? 1 : -1;
         }
-        return false;
+        e.checkedOutBy = networkId;
     }
 
     // ---- ownership -----------------------------------------------------------------------------
@@ -138,7 +144,7 @@ public final class StorageRegistry extends SavedData {
         if (e.checkedOutBy != 0) {
             return new CheckOut<>(Status.IN_USE, Map.of());
         }
-        e.checkedOutBy = networkId;
+        setCheckedOut(e, networkId);
         setDirty();
         return new CheckOut<>(Status.OK, (Map<K, Long>) e.contents);
     }
@@ -154,7 +160,7 @@ public final class StorageRegistry extends SavedData {
             LOGGER.warn("Storage {} returned by network {} but registered to {}", id, networkId, e.checkedOutBy);
         }
         e.contents = Map.copyOf(contents);
-        e.checkedOutBy = 0;
+        setCheckedOut(e, 0);
         setDirty();
     }
 

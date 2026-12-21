@@ -36,6 +36,8 @@ public final class NetworkRuntime<S> {
     private final List<Worker> workers = new ArrayList<>();
     private final TickHandler<S> tickHandler;
     private final int maxCatchUpTicks;
+    /** Behind this many ticks, a tick wakes the thread ({@link #tick}). */
+    private final int wakeBehindTicks;
     private final LongSupplier clock;
     private volatile boolean shutDown;
 
@@ -80,6 +82,7 @@ public final class NetworkRuntime<S> {
         }
         this.tickHandler = Objects.requireNonNull(tickHandler, "tickHandler");
         this.maxCatchUpTicks = maxCatchUpTicks;
+        this.wakeBehindTicks = Math.max(1, maxCatchUpTicks / 2);
         for (int i = 0; i < threads; i++) {
             Worker w = new Worker(threadName + "-" + i, errorHandler, pollNanos, sleepAfterNanos);
             workers.add(w);
@@ -150,12 +153,17 @@ public final class NetworkRuntime<S> {
     /**
      * Tells the network the game reached {@code tick}. Coalesced: however many calls arrive while the
      * network is busy, it runs one tick task that catches up at most {@code maxCatchUpTicks}. Does not
-     * wake the thread (unless it is asleep): it polls its queue.
+     * wake the thread (unless it is asleep): it polls its queue. Only when the network is half of
+     * {@code maxCatchUpTicks} behind (the game ticks faster than the thread polls: {@code /tick sprint},
+     * catching up after lag) is the thread woken, so it does not drop ticks.
      */
     public void tick(NetworkHost<S> host, long tick) {
         host.targetTick.accumulateAndGet(tick, Math::max);
         if (host.tickQueued.compareAndSet(false, true)) {
             host.worker.submitQuietly(() -> runTicks(host));
+        }
+        if (tick - host.ranTo >= wakeBehindTicks) {
+            host.worker.wake();
         }
     }
 
@@ -204,6 +212,7 @@ public final class NetworkRuntime<S> {
             }
             host.lastTick = target;
         } finally {
+            host.ranTo = host.lastTick;
             host.publishStats();
         }
     }

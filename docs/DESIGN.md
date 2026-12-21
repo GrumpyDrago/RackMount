@@ -110,6 +110,7 @@ A digital storage, processing and autocrafting mod built around **server racks**
   - The topology index (which block belongs to which network) is main-thread state in `world/NetworkManager`. Each **online** network also gets a network-thread host, keyed by its Controller position: a rebuild that keeps the Controller online hands the new topology to the same host (its storage survives), and a network that stops being online has its host stopped and its storage returned (§8.2). Inert, Conflict and Too-large networks run nothing.
   - Graph traversal (flood fill) runs on the **main thread** (it reads the world) but must be bounded (config `maxNetworkBlocks`, default 32,768; cables count toward it). The resulting immutable topology is handed to the network thread.
 - A rack in an **unloaded chunk** is treated as absent. If the Controller's chunk unloads, the whole network pauses (state preserved, not lost).
+  - Network code never loads a chunk or keeps one loaded: its per-tick world lookups go through `LoadedBlocks`, which reads only fully loaded chunks without a ticket. (`level.getBlockEntity`/`getBlockState` add a one-tick load ticket on the main thread, so asking every tick would keep a chunk loaded for good; found in the debug pass for Interface Racks.)
 
 ---
 
@@ -211,7 +212,7 @@ Handlers that depend on another mod live in `compat.<modid>` and are only class-
 - **Applying:** finished operations go back to the main thread (lock-free queue), which applies each one on copies of every slot involved: take all inputs, place all outputs, write back only if the whole operation fits. Items never leave the slots in between, so an operation happens fully or not at all (rule 5). A finished operation whose recipe has changed meanwhile is dropped: only progress is lost, never items.
 - Progress is not saved; an unloaded or restarted network starts its current operations again.
 - Random byproducts roll with the level's RNG when an operation is applied (tests check bounds, not exact counts).
-- **Falling behind:** the main thread queues one tick command per server tick (coalesced while one is waiting; it never wakes the thread, §14.2). If a network thread is behind, it processes missed ticks up to `maxCatchUpTicks` (config, default 20) in one pass and drops the rest (logged at debug, counted in the profiler). This keeps throughput roughly correct without a backlog spiral.
+- **Falling behind:** the main thread queues one tick command per server tick (coalesced while one is waiting; it wakes the thread only when the thread is half of `maxCatchUpTicks` behind, §14.2). If a network thread is behind, it processes missed ticks up to `maxCatchUpTicks` (config, default 20) in one pass and drops the rest (logged at debug, counted in the profiler). This keeps throughput roughly correct without a backlog spiral.
 
 ### 7.5 Groups
 Configured in the Controller screen (later also any Terminal with Configure permission): name, color, mode, members, edges and edge filters; or with the Network Tool's Link mode. Linking two ungrouped racks makes a Parallel group if they have the same type, otherwise a Chain with that edge; linking from a Parallel member adds the target to the group; from a Chain member adds an edge. Groups are saved per network (keyed by its Controller) and removed with the Controller; a broken rack leaves its group. An invalid group (e.g. a member's server changed to another type in a Parallel group) stops all its members with "Group invalid" until fixed.
@@ -299,6 +300,7 @@ Storage Racks have a **storage priority** (−99..99, default 0, set in the rack
 - **No Security Rack:** network is open to everyone (full access).
 - **With a Security Rack:** the player who placed it is the **owner** (full access, cannot be removed). Everyone else needs a **Bound Access Card** in the rack. Several cards for one player add up.
 - **One rack rules:** in a network with several Security Racks, the oldest (first added; ties by position) rules and the others stay disconnected like unauthorized blocks.
+- **A Security Rack rules until it is broken.** Each Controller remembers the rack that rules its network, with its rules (per-level save data `rackmount_security`). While the rack's chunk is unloaded (so the rack is absent from the network, §4), the remembered rules still apply and it still counts as the oldest rack; while it stands but is cut off from the network, it still rules with its current cards. Only when its chunk is loaded and the rack is gone (broken or replaced) is it forgotten and the network open. Without this, a network whose Security Rack is far from its Controller was open to everyone while that chunk was unloaded. Breaking the Controller forgets its entry. Worlds from before this change remember a rack once it has been seen loaded.
 - Cards are bound to a player **UUID**; a stolen card does nothing for another player.
 - Permission flags per card: `VIEW`, `INSERT`, `EXTRACT`, `CRAFT`, `CONFIGURE` (groups, priorities, patterns), `BUILD` (new blocks join the network).
 - **BUILD** is enforced by storing the placer UUID of each network block (per-level save data `rackmount_placers`, recorded from the block-place event, forgotten when the block goes; a recoloured cable keeps it). On every rebuild the whole connected component is judged against the ruling Security Rack: blocks whose placer lacks BUILD are left out and act as walls, so blocks reached only through them are cut off too; the rest forms the network as usual. Left-out racks show OFFLINE. Granting BUILD (or removing the Security Rack) reconnects them on the next rebuild. The placer gets a warning when placing.
@@ -311,6 +313,8 @@ Storage Racks have a **storage priority** (−99..99, default 0, set in the rack
 ---
 
 ## 11. Default numbers (all in config)
+
+**Changing the config while the server runs.** NeoForge reloads `rackmount-server.toml` when it is edited. The next server tick applies it to running networks: power, ports and machine settings are recomputed and the server type allow/deny lists are applied (and sent to players). Values read when something happens (rates, ranges, limits) apply from then on. Three groups do not apply at once: the thread settings (`networkThreads`, `maxCatchUpTicks`, `networkPollMillis`, `networkSleepAfterMillis`, `plannerThreads`) apply on the next server start; a Storage Server's capacity and type limit apply the next time it is mounted (lowering them never deletes contents, §8).
 
 | Setting | Default |
 |---|---|
@@ -449,7 +453,7 @@ rackmount/
 ### 14.2 Threading model
 - A fixed pool of `networkThreads` workers (config, default 2). Each network is **pinned to one worker**; that worker is the **only writer** of the network's state.
 - **Main → network:** `NetworkCommand` via MPSC queue (topology updated, rack added/removed, interface inserted items, player request, tick N).
-- **Waking (Phase 12):** waking a parked thread is a system call that can also take the caller's core (measured: most of Rackmount's main-thread time before Phase 12). So ticks and commands never wake a network thread: one that ran something in the last `networkSleepAfterMillis` (default 2,000) parks for at most `networkPollMillis` (default 5) and then looks at its queue itself, well inside a 50 ms tick. Only a thread idle for longer parks until woken, and then the next tick or command wakes it. Queries (answers someone waits for) and stops always wake it at once; they still run after everything queued before them. No wake-up can be lost (core `WorkerTest`).
+- **Waking (Phase 12):** waking a parked thread is a system call that can also take the caller's core (measured: most of Rackmount's main-thread time before Phase 12). So ticks and commands never wake a network thread: one that ran something in the last `networkSleepAfterMillis` (default 2,000) parks for at most `networkPollMillis` (default 5) and then looks at its queue itself, well inside a 50 ms tick. Only a thread idle for longer parks until woken, and then the next tick or command wakes it. A tick also wakes a thread that has fallen `maxCatchUpTicks / 2` ticks behind, so a fast game (`/tick sprint`, catching up after lag) does not outrun the poll and drop ticks (core `NetworkRuntimeTest`; found in game: a 20,000-tick sprint dropped ~6,600 ticks per network, now 0–3). Queries (answers someone waits for) and stops always wake it at once; they still run after everything queued before them. No wake-up can be lost (core `WorkerTest`).
 - **Network → main:** `WorldEffect` via queue (push items to an external inventory, send terminal sync, update block state visuals). Main thread drains effects each server tick within a **time budget** (default 2 ms); leftovers carry over.
 - The main thread **never waits** on a network thread during normal ticks.
 - **Power link:** Controller energy goes in through an atomic inbox that each network tick empties first, and the network publishes an immutable power snapshot (pool, what runs) that the main thread reads to accept energy and to show rack status. Neither side locks.
@@ -548,6 +552,7 @@ What the benchmark found, and the rules that came from it:
 - **Per-tick work skips what did not change.** Crafting assigns Compute Racks and lends machines only when a job (its `CraftJob.version`), power, the idle machines (`MachineWork.idleVersion`) or the racks changed; a target with no idle rack is not searched again until a rack becomes idle or power changes. Compute Rack memory and job slots are read when the racks change (module changes mark crafting dirty), not every tick.
 - **Keep world lookups and copies out of per-tick paths:** Machine Racks' block entities are kept (until removed); a job's size is a running count, not a copy of its contents; a pattern's inputs and target are worked out once.
 - **Pull, do not push, what only players look at:** a Machine Rack's status is worked out when its screen or Jade asks, from the network's latest published progress.
+- **Count, do not scan, in per-tick checks:** `StorageRegistry.anyCheckedOut()` (asked at the end of every tick) is a counter kept by check-out and check-in, not a scan of all units (found in game: a world with 3,769 storage units spent 0.16 ms a tick there).
 - What remains is real work: applying finished operations, recipe lookups when a rack's slots change, and draining effects.
 
 ---
@@ -643,6 +648,10 @@ Read docs/DESIGN.md before making changes. It is the source of truth.
 | 2026-12-20 | Phase 12: per-tick crafting and machine work skip unchanged state (job versions, idle and power versions, cached Compute Rack values and block entities); Machine Rack status is computed on request instead of pushed. |
 | 2026-12-20 | Phase 12: crafting recipes for every block and item except the Load Bank Rack and Encoded Pattern, from vanilla materials by tier (§13), generated by `tools/gen_assets.py`; Mekanism-only recipes use `neoforge:mod_loaded`. Supersedes "no crafting recipes yet". Default numbers reviewed and kept. |
 | 2026-12-20 | Phase 8: BUILD is judged per connected component on every rebuild (core `NetworkIndex.Access`): unauthorized blocks are walls, and a second Security Rack is excluded the same way, so a network never has two rulers and no block is in two networks. |
+| 2026-12-21 | Phase 12 (in-game check): a tick wakes a network thread that is `maxCatchUpTicks / 2` behind (polling alone dropped ticks under `/tick sprint`), and `anyCheckedOut()` keeps a count instead of scanning every storage unit each tick. |
+| 2026-12-21 | Debug pass: a config reload applies to running networks on the next tick (it used to wait for a rebuild); thread settings are marked to apply on the next server start. |
+| 2026-12-21 | Debug pass: per-tick network code reads the world only through ticket-free lookups (`LoadedBlocks`), so it never loads or pins a chunk. A crafting job keeps saved items it cannot read (mod removed) exactly as storage does, instead of dropping them. |
+| 2026-12-21 | Debug pass: a Security Rack rules its network until it is broken. Controllers remember their ruling rack and its rules, which apply while the rack's chunk is unloaded; a rack cut off from the network still rules. Supersedes "no Security Rack in the network → open" for those two cases (cutting the cable no longer removes security; breaking the rack does). |
 
 ---
 

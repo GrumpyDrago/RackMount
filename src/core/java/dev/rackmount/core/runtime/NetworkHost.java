@@ -26,6 +26,9 @@ public final class NetworkHost<S> {
     /** Time of each of the last ticks (ns). */
     private final TickWindow tickTimes = new TickWindow();
 
+    /** The last tick run, published by the worker after each pass (the main thread sees how far behind it is). */
+    volatile long ranTo;
+
     volatile boolean stopped;
     /** Published by the worker after each tick pass; read by anyone (immutable). */
     volatile TickStats stats = TickStats.NONE;
@@ -35,6 +38,7 @@ public final class NetworkHost<S> {
         this.worker = worker;
         this.state = state;
         this.lastTick = startTick;
+        this.ranTo = startTick;
         this.targetTick = new AtomicLong(startTick);
     }
 

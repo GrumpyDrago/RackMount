@@ -306,7 +306,7 @@ final class TerminalHub {
 
     private boolean inRange(TerminalSession s) {
         if (!running.topology.contains(s.terminal) || s.player.level() != s.player.serverLevel()
-                || !(s.player.level().getBlockEntity(s.terminal) instanceof dev.rackmount.content.blockentity.AccessPointRackBlockEntity)) {
+                || !(LoadedBlocks.blockEntity(s.player.serverLevel(), s.terminal) instanceof dev.rackmount.content.blockentity.AccessPointRackBlockEntity)) {
             return false;
         }
         double range = RackmountConfig.ACCESS_POINT_RANGE.get();
