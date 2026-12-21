@@ -169,7 +169,7 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
             ItemStack stack = items.get(FIRST_UPGRADE + i);
             boolean keep = i < next.upgrades().size() && i < layout.upgrades().size()
                     && next.upgrades().get(i).equals(layout.upgrades().get(i))
-                    && handler.acceptsUpgrade(type.get(), i, stack);
+                    && next.upgrades().get(i).ownMod(stack) && handler.acceptsUpgrade(type.get(), i, stack);
             if (!keep) {
                 evict(FIRST_UPGRADE + i, evicted);
             }
@@ -199,8 +199,27 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
     }
 
     /** Copies of the upgrade slots in use and the upgrade state (DESIGN.md §7.7). */
+    /**
+     * The upgrade slots as operations see them: an item the slot does not accept (another mod's, or
+     * one put there other than through the slot, e.g. by a command or an old save) counts as empty
+     * (DESIGN.md §7.7, hard rule 12).
+     */
     public MachineHandler.Upgrades upgrades() {
-        return new MachineHandler.Upgrades(copies(FIRST_UPGRADE, layout.upgrades().size()), upgradeState);
+        List<ItemStack> slots = copies(FIRST_UPGRADE, layout.upgrades().size());
+        for (int i = 0; i < slots.size(); i++) {
+            if (!acceptsUpgrade(i, slots.get(i))) {
+                slots.set(i, ItemStack.EMPTY);
+            }
+        }
+        return new MachineHandler.Upgrades(slots, upgradeState);
+    }
+
+    /** Whether upgrade slot {@code i} takes {@code stack}: the slot's own mod's item that its handler accepts. */
+    private boolean acceptsUpgrade(int i, ItemStack stack) {
+        if (i >= layout.upgrades().size() || stack.isEmpty() || !layout.upgrades().get(i).ownMod(stack)) {
+            return false;
+        }
+        return type().flatMap(t -> MachineHandlers.get(t.handler()).map(h -> h.acceptsUpgrade(t, i, stack))).orElse(false);
     }
 
     private List<ItemStack> copies(int first, int count) {
@@ -228,7 +247,10 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
     /** Main thread, from {@code MachineWork}: what the upgrades became as operations finished. */
     public void replaceUpgrades(MachineHandler.UpgradeUse use) {
         for (int i = 0; i < layout.upgrades().size() && i < use.slots().size(); i++) {
-            items.set(FIRST_UPGRADE + i, use.slots().get(i));
+            ItemStack now = items.get(FIRST_UPGRADE + i);
+            if (now.isEmpty() || acceptsUpgrade(i, now)) { // an item operations ignored stays as it is
+                items.set(FIRST_UPGRADE + i, use.slots().get(i));
+            }
         }
         upgradeState = use.state().copy();
         setChanged();
@@ -558,9 +580,7 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
                 return slot - FIRST_INPUT < layout.inputSlots();
             }
             if (slot >= FIRST_UPGRADE && slot < SLOTS) {
-                int i = slot - FIRST_UPGRADE;
-                return i < layout.upgrades().size() && type().flatMap(t -> MachineHandlers.get(t.handler())
-                        .map(h -> h.acceptsUpgrade(t, i, stack))).orElse(false);
+                return acceptsUpgrade(slot - FIRST_UPGRADE, stack);
             }
             return false; // outputs take nothing from players
         }

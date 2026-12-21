@@ -143,6 +143,16 @@ public interface MachineHandler {
         public UpgradeSlot {
             max = Math.max(1, Math.min(64, max));
         }
+
+        /**
+         * Whether {@code stack} is the slot's own mod's item: its id has the kind's namespace (DESIGN.md
+         * §7.7, hard rule 12). Checked for every slot, above each handler's own test, so one mod's
+         * upgrades never act on another mod's Machine Server.
+         */
+        public boolean ownMod(ItemStack stack) {
+            return !stack.isEmpty()
+                    && net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).getNamespace().equals(kind.getNamespace());
+        }
     }
 
     /**

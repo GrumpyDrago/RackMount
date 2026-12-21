@@ -12,3 +12,4 @@ Read docs/DESIGN.md before making changes. It is the source of truth.
 9. Work one phase at a time (DESIGN.md §15). A phase is done only when its acceptance criteria pass.
 10. If a change contradicts DESIGN.md, update the doc and the Decision Log in the same change, or ask first.
 11. Treat [VERIFY] items as unconfirmed: check the actual API in the dependency version before using.
+12. A mod's machine upgrades work only in that mod's own Machine Servers (never e.g. EnderIO capacitors in Mekanism servers or the reverse). Every compat's upgrade slots get kinds in the mod's namespace and accept only that mod's items (DESIGN.md §7.7).

@@ -353,4 +353,49 @@ public final class EnderIOGameTests {
                 })
                 .thenSucceed();
     }
+
+    /**
+     * A mod's upgrades work only in its own Machine Servers (DESIGN.md §7.7, hard rule 12): a
+     * Mekanism upgrade cannot go into a SAG Mill's slots nor an EnderIO capacitor into a Mekanism
+     * machine's. One put there anyway (a command, an old save) is ignored by operations, and writing
+     * back a worn grinding ball leaves it where it is. The Mekanism half runs only with Mekanism.
+     */
+    @GameTest(template = "empty", templateNamespace = NS, batch = "slots17", timeoutTicks = 100)
+    public static void upgradesOnlyWorkInTheirOwnModsServers(GameTestHelper h) {
+        h.setBlock(RACK, RackmountBlocks.MACHINE_RACK.get());
+        MachineRackBlockEntity rack = rack(h);
+        install(h, "sag_mill");
+        rack.settleLayout();
+        int ball = MachineRackBlockEntity.FIRST_UPGRADE;
+        int cap = MachineRackBlockEntity.FIRST_UPGRADE + 1;
+        ItemStack capacitor = new ItemStack(eio("octadic_capacitor"));
+        h.assertTrue(rack.slots().canPlaceItem(cap, capacitor), "the SAG Mill refuses its own capacitor");
+        Item speed = BuiltInRegistries.ITEM.get(ResourceLocation.fromNamespaceAndPath("mekanism", "upgrade_speed"));
+        if (speed != Items.AIR) {
+            ItemStack mek = new ItemStack(speed, 8);
+            h.assertTrue(!rack.slots().canPlaceItem(ball, mek) && !rack.slots().canPlaceItem(cap, mek),
+                    "a Mekanism upgrade fits a SAG Mill");
+            // Put there anyway: operations see an empty slot, and a ball write-back keeps it.
+            rack.slots().setItem(cap, mek.copy());
+            h.assertTrue(rack.upgrades().slot(1).isEmpty(), "the SAG Mill uses a Mekanism upgrade: " + rack.upgrades().slot(1));
+            rack.replaceUpgrades(new MachineHandler.UpgradeUse(List.of(ItemStack.EMPTY, ItemStack.EMPTY), new net.minecraft.nbt.CompoundTag()));
+            h.assertTrue(ItemStack.matches(rack.slots().getItem(cap), mek), "the write-back removed the Mekanism upgrade: "
+                    + rack.slots().getItem(cap));
+            rack.slots().setItem(cap, ItemStack.EMPTY);
+
+            // And the other way round: an EnderIO capacitor in a Mekanism machine.
+            rack.slots().setItem(MachineRackBlockEntity.SERVER, MachineServerItem.of(RackmountItems.MACHINE_SERVER.get(),
+                    ResourceLocation.fromNamespaceAndPath(NS, "mekanism_enrichment_chamber")));
+            rack.settleLayout();
+            h.assertTrue(rack.layout().upgrades().size() == 2, "enrichment chamber layout " + rack.layout());
+            h.assertTrue(rack.slots().canPlaceItem(ball, mek), "the enrichment chamber refuses a speed upgrade");
+            h.assertTrue(!rack.slots().canPlaceItem(ball, capacitor) && !rack.slots().canPlaceItem(cap, capacitor),
+                    "an EnderIO capacitor fits a Mekanism machine");
+            rack.slots().setItem(ball, capacitor.copy());
+            h.assertTrue(rack.upgrades().slot(0).isEmpty(), "the enrichment chamber uses a capacitor");
+            rack.slots().setItem(ball, mek.copy());
+            h.assertTrue(rack.upgrades().slot(0).getCount() == 8, "its own speed upgrades are ignored");
+        }
+        h.succeed();
+    }
 }
