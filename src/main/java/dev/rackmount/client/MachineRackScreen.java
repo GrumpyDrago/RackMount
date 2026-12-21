@@ -1,6 +1,5 @@
 package dev.rackmount.client;
 
-import dev.rackmount.content.blockentity.MachineRackBlockEntity;
 import dev.rackmount.content.blockentity.MachineStatus;
 import dev.rackmount.content.menu.MachineRackMenu;
 import net.minecraft.client.gui.GuiGraphics;
@@ -13,18 +12,24 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 
 /**
- * The Machine Rack screen: server slot, inputs, a progress arrow, outputs, status, the sleep mode
- * button and, for servers that need one, the chosen output with previous/next buttons.
+ * The Machine Rack screen: server slot, the inputs, a progress arrow, the outputs and the upgrade
+ * slots of the rack's layout (DESIGN.md §7.6), status, the sleep mode button and, for servers that
+ * need one, the chosen output with previous/next buttons (such servers have no upgrade slots, so
+ * both share the right-hand column).
  */
 public final class MachineRackScreen extends AbstractContainerScreen<MachineRackMenu> {
+
+    /** The progress arrow and the tank gauges, between the inputs and the outputs. */
+    private static final int ARROW_X = 100;
 
     private Button sleepButton;
 
     public MachineRackScreen(MachineRackMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
-        imageWidth = 176;
+        imageWidth = MachineRackMenu.WIDTH;
         imageHeight = 166;
         inventoryLabelY = imageHeight - 94;
+        inventoryLabelX = MachineRackMenu.INVENTORY_X;
     }
 
     @Override
@@ -35,10 +40,17 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
                 .tooltip(net.minecraft.client.gui.components.Tooltip.create(
                         Component.translatable("gui.rackmount.machine.sleep.tooltip")))
                 .build());
-        addRenderableWidget(Button.builder(Component.literal("<"), b -> click(MachineRackMenu.BUTTON_PREVIOUS))
-                .bounds(leftPos + 140, topPos + 44, 12, 14).build());
-        addRenderableWidget(Button.builder(Component.literal(">"), b -> click(MachineRackMenu.BUTTON_NEXT))
-                .bounds(leftPos + 156, topPos + 44, 12, 14).build());
+        if (choosesOutput()) {
+            addRenderableWidget(Button.builder(Component.literal("<"), b -> click(MachineRackMenu.BUTTON_PREVIOUS))
+                    .bounds(leftPos + 165, topPos + 46, 12, 14).build());
+            addRenderableWidget(Button.builder(Component.literal(">"), b -> click(MachineRackMenu.BUTTON_NEXT))
+                    .bounds(leftPos + 179, topPos + 46, 12, 14).build());
+        }
+    }
+
+    /** The chosen-output column: for layouts without upgrades and with one input and output (stonecutter). */
+    private boolean choosesOutput() {
+        return menu.layout().upgrades().isEmpty() && menu.layout().inputs() == 1 && menu.layout().outputs() == 1;
     }
 
     private Component sleepLabel() {
@@ -60,33 +72,35 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
     @Override
     protected void renderBg(GuiGraphics g, float partialTick, int mouseX, int mouseY) {
         Panels.panel(g, leftPos, topPos, imageWidth, imageHeight);
-        for (int i = 0; i < MachineRackBlockEntity.SLOTS; i++) {
+        for (int i = 0; i < menu.rackSlots(); i++) {
             Slot slot = menu.slots.get(i);
             Panels.slot(g, leftPos + slot.x - 1, topPos + slot.y - 1);
         }
         // Progress arrow between inputs and outputs.
-        int ax = leftPos + 66;
+        int ax = leftPos + ARROW_X;
         int ay = topPos + 40;
         g.fill(ax, ay, ax + 24, ay + 6, 0xFF8B8B8B);
         g.fill(ax, ay, ax + Math.round(24 * menu.progress()), ay + 6, statusColor(menu.status()));
         // Chemical tank (Mekanism machines): a gauge under the arrow, tinted like the chemical.
         menu.tankChemical().ifPresent(k -> {
-            int tx = leftPos + 66;
+            int tx = leftPos + ARROW_X;
             int ty = topPos + 50;
             int tint = dev.rackmount.storage.ChemicalBridge.get().tint(k) | 0xFF000000;
             g.fill(tx, ty, tx + 24, ty + 4, 0xFF555555);
             g.fill(tx, ty, tx + Math.max(1, Math.round(24 * menu.tankFill())), ty + 4, tint);
         });
         // Fluid tanks: what recipes take above the arrow, what they give below it.
-        fluidGauge(g, false, leftPos + 66, topPos + 33);
-        fluidGauge(g, true, leftPos + 66, topPos + 57);
+        fluidGauge(g, false, leftPos + ARROW_X, topPos + 33);
+        fluidGauge(g, true, leftPos + ARROW_X, topPos + 57);
         // Chosen output (stonecutter).
-        Panels.slot(g, leftPos + 145, topPos + 25);
-        Item selected = menu.selected();
-        if (selected != null) {
-            g.renderItem(new ItemStack(selected), leftPos + 146, topPos + 26);
+        if (choosesOutput()) {
+            Panels.slot(g, leftPos + MachineRackMenu.UPGRADE_X - 1, topPos + 25);
+            Item selected = menu.selected();
+            if (selected != null) {
+                g.renderItem(new ItemStack(selected), leftPos + MachineRackMenu.UPGRADE_X, topPos + 26);
+            }
         }
-        Panels.playerInventory(g, leftPos + 8, topPos + 84);
+        Panels.playerInventory(g, leftPos + MachineRackMenu.INVENTORY_X, topPos + 84);
     }
 
     @Override
@@ -96,17 +110,30 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
         Component text = Component.translatable("gui.rackmount.machine.status." + status.key());
         g.drawString(font, text, imageWidth - 8 - font.width(text), 6, statusColor(status), false);
         if (menu.groupId() >= 0) {
-            g.drawString(font, Component.translatable("gui.rackmount.machine.group", menu.groupId()), 98, 64,
+            g.drawString(font, Component.translatable("gui.rackmount.machine.group", menu.groupId()), 128, 66,
                     Panels.TEXT, false);
         }
-        g.drawString(font, Component.translatable("gui.rackmount.machine.output"), 138, 15, Panels.TEXT, false);
+        if (choosesOutput()) {
+            g.drawString(font, Component.translatable("gui.rackmount.machine.output"), 160, 15, Panels.TEXT, false);
+        }
     }
 
     @Override
     public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         super.render(g, mouseX, mouseY, partialTick);
         renderTooltip(g, mouseX, mouseY);
-        if (menu.tankChemical().isPresent() && mouseX >= leftPos + 64 && mouseX < leftPos + 92
+        // An empty upgrade slot says what it takes.
+        int firstUpgrade = 1 + menu.layout().inputs() + menu.layout().outputs();
+        for (int i = 0; i < menu.layout().upgrades().size(); i++) {
+            Slot slot = menu.slots.get(firstUpgrade + i);
+            if (!slot.hasItem() && menu.getCarried().isEmpty() && isHovering(slot.x, slot.y, 16, 16, mouseX, mouseY)) {
+                var kind = menu.layout().upgrades().get(i).kind();
+                g.renderTooltip(font, Component.translatable("gui.rackmount.machine.upgrade",
+                        Component.translatable("upgrade." + kind.getNamespace() + "." + kind.getPath()),
+                        menu.layout().upgrades().get(i).max()), mouseX, mouseY);
+            }
+        }
+        if (menu.tankChemical().isPresent() && mouseX >= leftPos + ARROW_X - 2 && mouseX < leftPos + ARROW_X + 26
                 && mouseY >= topPos + 48 && mouseY < topPos + 56) {
             g.renderTooltip(font, Component.translatable("gui.rackmount.machine.tank",
                     dev.rackmount.storage.ChemicalBridge.get().name(menu.tankChemical().get()),
@@ -137,7 +164,8 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
 
     private boolean overFluid(boolean out, int mouseX, int mouseY) {
         int y = topPos + (out ? 57 : 33);
-        return menu.fluid(out).isPresent() && mouseX >= leftPos + 64 && mouseX < leftPos + 92 && mouseY >= y - 2 && mouseY < y + 6;
+        return menu.fluid(out).isPresent() && mouseX >= leftPos + ARROW_X - 2 && mouseX < leftPos + ARROW_X + 26
+                && mouseY >= y - 2 && mouseY < y + 6;
     }
 
     private static int statusColor(MachineStatus status) {

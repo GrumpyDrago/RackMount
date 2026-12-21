@@ -202,6 +202,14 @@ public final class MachineHandlers {
     /** Smithing table: input slot 0 = template, 1 = base, 2 = addition. */
     static final class Smithing implements MachineHandler {
 
+        /** Template, base, addition; one result. */
+        private static final Layout LAYOUT = new Layout(3, 1, List.of());
+
+        @Override
+        public Layout layout(ServerType type) {
+            return LAYOUT;
+        }
+
         @Override
         public Optional<Operation> resolve(ServerType type, List<ItemStack> inputs, Item selected, ServerLevel level) {
             if (inputs.size() < 3) {
@@ -256,6 +264,14 @@ public final class MachineHandlers {
      */
     static final class Crafting implements MachineHandler {
 
+        /** The 3x3 grid; the result, and a slot for what the recipe leaves behind (empty buckets). */
+        private static final Layout LAYOUT = new Layout(9, 2, List.of());
+
+        @Override
+        public Layout layout(ServerType type) {
+            return LAYOUT;
+        }
+
         @Override
         public Optional<Operation> resolve(ServerType type, List<ItemStack> inputs, Item selected, ServerLevel level) {
             if (inputs.size() != 9 || inputs.stream().allMatch(ItemStack::isEmpty)) {
@@ -281,14 +297,12 @@ public final class MachineHandlers {
                         outputs.add(rest);
                     }
                 }
-                java.util.Map<ItemKey, Integer> counts = new java.util.LinkedHashMap<>();
-                for (ItemStack s : grid) {
-                    if (!s.isEmpty()) {
-                        counts.merge(ItemKey.of(s), 1, Integer::sum);
+                List<Need> needs = new ArrayList<>();
+                for (int i = 0; i < grid.size(); i++) {
+                    if (!grid.get(i).isEmpty()) {
+                        needs.add(new Need(ItemKey.of(grid.get(i)), 1, i)); // one from each grid slot
                     }
                 }
-                List<Need> needs = new ArrayList<>();
-                counts.forEach((k, n) -> needs.add(new Need(k, n)));
                 return Optional.of(new Operation(token(h, needs), needs, outputs, MachineHandler.duration(type, 1)));
             }
             return Optional.empty();
@@ -296,7 +310,7 @@ public final class MachineHandlers {
 
         @Override
         public Optional<Integer> slotFor(ServerType type, ItemStack stack, Item selected, ServerLevel level) {
-            return Optional.empty(); // never fed by a Chain: it has no grid of its own
+            return Optional.empty(); // never fed by a Chain: an item alone has no place in the grid
         }
 
         @Override

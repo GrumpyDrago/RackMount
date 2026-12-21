@@ -1,0 +1,14 @@
+{
+  "required_mods": [
+    "enderio"
+  ],
+  "machine_item": "enderio:vat",
+  "recipe_types": [
+    "enderio:vat_fermenting"
+  ],
+  "handler": "rackmount:enderio/fermenting",
+  "ticks_per_operation": "recipe",
+  "energy_per_tick": 20,
+  "idle_energy_per_tick": 8,
+  "tier": 2
+}

@@ -72,6 +72,11 @@ repositories {
         url = 'https://api.modrinth.com/maven'
         content { includeGroup 'maven.modrinth' }
     }
+    // EnderIO (optional compat, DESIGN.md §12): compile jars from its own Maven.
+    maven {
+        url = 'https://maven.rover656.dev/releases'
+        content { includeGroup 'com.enderio' }
+    }
     // CC: Tweaked (optional compat, DESIGN.md §12).
     maven {
         url = 'https://maven.squiddev.cc'
@@ -88,9 +93,12 @@ def viewer = withCompat ? (project.findProperty('viewer') ?: 'jei') : 'none'
 dependencies {
     implementation sourceSets.core.output
 
-    // Compat code compiles against Mekanism's API only (CLAUDE.md rule 7). The dev runs and the
-    // GameTests load the full mod unless -PwithoutMekanism is given (CI runs both).
+    // Compat code compiles against Mekanism (CLAUDE.md rule 7): mostly its API; the full jar only for
+    // what the API lacks (upgrade items, the machines' supported upgrades, the upgrade multiplier
+    // config; DESIGN.md §7.7). The dev runs and the GameTests load the full mod unless
+    // -PwithoutMekanism is given (CI runs both).
     compileOnly "mekanism:Mekanism:${mekanism_version}:api"
+    compileOnly "mekanism:Mekanism:${mekanism_version}"
     if (withCompat && !project.hasProperty('withoutMekanism')) {
         runtimeOnly "mekanism:Mekanism:${mekanism_version}"
     }
@@ -104,6 +112,14 @@ dependencies {
     }
     if (withCompat) {
         runtimeOnly "maven.modrinth:jade:${jade_version}"
+    }
+    // EnderIO: its recipe classes are in the main jar (no API jar has them), so compat compiles
+    // against it and endercore, not transitively. Runs load the Modrinth jar, which bundles
+    // endercore and GraphLib (jar-in-jar); the Maven jar does not.
+    compileOnly("com.enderio:enderio:${enderio_version}") { transitive = false }
+    compileOnly("com.enderio:endercore:${enderio_version}") { transitive = false }
+    if (withCompat) {
+        runtimeOnly "maven.modrinth:enderio:v${enderio_version}"
     }
     // CC: Tweaked: compat compiles against its API only; dev runs and GameTests load the full mod.
     compileOnly "cc.tweaked:cc-tweaked-${minecraft_version}-forge-api:${cct_version}"
@@ -227,6 +243,7 @@ var generateModMetadata = tasks.register('generateModMetadata', ProcessResources
             mod_version            : mod_version,
             mekanism_version_range : mekanism_version_range,
             cct_version_range      : cct_version_range,
+            enderio_version_range  : enderio_version_range,
     ]
     inputs.properties replaceProperties
     expand replaceProperties

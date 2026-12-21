@@ -1,0 +1,14 @@
+{
+  "required_mods": [
+    "enderio"
+  ],
+  "machine_item": "enderio:alloy_smelter",
+  "recipe_types": [
+    "enderio:alloy_smelting"
+  ],
+  "handler": "rackmount:enderio/alloy_smelting",
+  "ticks_per_operation": 160,
+  "energy_per_tick": 30,
+  "idle_energy_per_tick": 10,
+  "tier": 2
+}

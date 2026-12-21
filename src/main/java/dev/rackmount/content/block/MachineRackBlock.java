@@ -49,10 +49,16 @@ public final class MachineRackBlock extends Block implements EntityBlock, Networ
     protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos, Player player, BlockHitResult hit) {
         if (player instanceof ServerPlayer serverPlayer && level.getBlockEntity(pos) instanceof MachineRackBlockEntity rack
                 && !dev.rackmount.world.NetworkManager.get(serverPlayer.serverLevel()).denied(serverPlayer, pos, dev.rackmount.core.security.Permission.CONFIGURE)) {
-            serverPlayer.openMenu(new SimpleMenuProvider((id, inventory, p) -> new MachineRackMenu(id, inventory, rack),
-                    getName()), pos);
+            open(serverPlayer, rack);
         }
         return InteractionResult.sidedSuccess(level.isClientSide);
+    }
+
+    /** Opens the rack's screen; the packet carries its layout (DESIGN.md §7.6). */
+    public static void open(ServerPlayer player, MachineRackBlockEntity rack) {
+        rack.settleLayout();
+        player.openMenu(new SimpleMenuProvider((id, inventory, p) -> new MachineRackMenu(id, inventory, rack),
+                rack.getBlockState().getBlock().getName()), buf -> MachineRackMenu.writeOpen(buf, rack));
     }
 
     @Override

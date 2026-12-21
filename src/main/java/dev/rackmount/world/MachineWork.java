@@ -62,7 +62,12 @@ final class MachineWork {
     /** What this class knows about one rack. */
     private static final class Entry {
         long version;
+        /** The operation as the rack's upgrades change it (DESIGN.md §7.7); what the network runs. */
         MachineHandler.Operation op;
+        /** {@link #op} before upgrades: worked out again with the upgrades as they are when ops finish. */
+        MachineHandler.Operation baseOp;
+        /** The lend's operation as the rack's upgrades change it. */
+        MachineHandler.Operation lentOp;
         MachineStatus reason = MachineStatus.IDLE;
         boolean registered;
         long sentIdle = -1;
@@ -254,6 +259,7 @@ final class MachineWork {
             return;
         }
         MachineRackBlockEntity rack = found.get();
+        rack.settleLayout(); // a rack saved before layouts, or a type whose handler changed (DESIGN.md §7.6)
         if (!e.registered || e.sentIdle != rack.draw() || e.sentAutoSleep != rack.autoSleep()) {
             long idle = rack.draw();
             boolean autoSleep = rack.autoSleep();
@@ -268,6 +274,8 @@ final class MachineWork {
             }
         }
         MachineHandler.Operation op = null;
+        MachineHandler.Operation baseOp = null;
+        double energyFactor = 1;
         int maxOps = 0;
         if (rack.server().isEmpty()) {
             e.reason = MachineStatus.NO_SERVER;
@@ -304,6 +312,12 @@ final class MachineWork {
                     }
                 }
             }
+            if (op != null) {
+                baseOp = op;
+                MachineHandler.Upgraded upgraded = handler.upgrade(type, op, rack.upgrades(), false);
+                op = upgraded.op();
+                energyFactor = upgraded.energyFactor();
+            }
             if (op == null) {
                 e.reason = anyInput ? MachineStatus.NO_RECIPE : MachineStatus.IDLE; // empty inputs: just idle
             } else {
@@ -335,9 +349,10 @@ final class MachineWork {
             returnTank(level, service, pos, e, rack); // server removed or changed: the chemical goes home
         }
         e.op = op;
+        e.baseOp = baseOp;
         e.version++;
         Machines.Work work = op == null ? null : new Machines.Work(e.version, op.token(), op.duration(), maxOps,
-                rack.draw(), activeDraw(rack));
+                rack.draw(), Math.round(activeDraw(rack) * energyFactor));
         service.post(running.host, n -> n.machines().setWork(pos, work));
     }
 
@@ -358,9 +373,17 @@ final class MachineWork {
             return false;
         }
         int maxOps = (int) Math.min(left, RackmountConfig.MAX_OPS_PER_BATCH.get());
+        // Upgrades change a lent operation's time, energy and chemical, never its outputs (DESIGN.md §7.7).
+        ServerType type = rack.type().get();
+        MachineHandler.Upgraded upgraded = MachineHandlers.get(type.handler())
+                .map(h -> h.upgrade(type, lend.op(), rack.upgrades(), true))
+                .orElse(new MachineHandler.Upgraded(lend.op(), 1));
+        MachineHandler.Operation lentOp = upgraded.op();
         e.op = lend.op();
+        e.baseOp = null;
+        e.lentOp = lentOp;
         e.reason = MachineStatus.CRAFTING;
-        MachineHandler.ChemicalNeed need = lend.op().chemical();
+        MachineHandler.ChemicalNeed need = lentOp.chemical();
         if (need != null) {
             tendTank(level, service, pos, e, rack, need);
             maxOps = (int) Math.min(maxOps, tankOf(rack, need.key()) / need.amount());
@@ -368,7 +391,7 @@ final class MachineWork {
                 e.reason = MachineStatus.NO_CHEMICAL;
             }
         }
-        MachineHandler.FluidAmount fluid = lend.op().fluid();
+        MachineHandler.FluidAmount fluid = lentOp.fluid();
         if (fluid != null && maxOps > 0) {
             tendFluid(level, service, pos, e, rack, fluid);
             maxOps = (int) Math.min(maxOps, fluidOf(rack, fluid.key()) / fluid.amount());
@@ -377,7 +400,7 @@ final class MachineWork {
             }
         }
         flushFluidOut(level, service, pos, e, rack);
-        MachineHandler.FluidAmount out = lend.op().fluidOutput();
+        MachineHandler.FluidAmount out = lentOp.fluidOutput();
         if (out != null && maxOps > 0) {
             maxOps = (int) Math.min(maxOps, fluidOutRoom(rack, out) / out.amount());
             if (maxOps == 0) {
@@ -386,8 +409,8 @@ final class MachineWork {
         }
         e.version++;
         e.lentUntil = e.version; // a late completion of this work never counts for the rack's own slots
-        Machines.Work work = new Machines.Work(e.version, lend.op().token(), lend.op().duration(), maxOps,
-                rack.draw(), activeDraw(rack));
+        Machines.Work work = new Machines.Work(e.version, lentOp.token(), lentOp.duration(), maxOps,
+                rack.draw(), Math.round(activeDraw(rack) * upgraded.energyFactor()));
         service.post(running.host, n -> n.machines().setWork(pos, work));
         return true;
     }
@@ -771,8 +794,9 @@ final class MachineWork {
         Entry e = racks.get(c.rack());
         if (e != null && e.lend != null) {
             if (c.version() >= e.lendFrom && e.lend.op().token() == c.token()) {
-                int ops = takeLentFluid(level, c.rack(), e.lend.op(), c.ops());
-                ops = takeLentChemical(level, c.rack(), e.lend.op(), ops);
+                MachineHandler.Operation lentOp = e.lentOp != null && e.lentOp.token() == c.token() ? e.lentOp : e.lend.op();
+                int ops = takeLentFluid(level, c.rack(), lentOp, c.ops());
+                ops = takeLentChemical(level, c.rack(), lentOp, ops);
                 if (ops > 0 && running.crafting.finished(level, e.lend, ops) == 0) {
                     e.lend = null;
                     e.op = null;
@@ -785,15 +809,34 @@ final class MachineWork {
             return; // the rack's recipe changed: the finished progress is dropped, never items
         }
         Workspace ws = new Workspace(level);
+        Optional<MachineRackBlockEntity> rack = rack(level, c.rack());
+        Optional<ServerType> type = rack.flatMap(MachineRackBlockEntity::type);
+        Optional<MachineHandler> handler = type.flatMap(t -> MachineHandlers.get(t.handler()));
+        // Each operation is worked out with the upgrades as they are now, and wears them in turn
+        // (a grinding ball), all in this one step with the items (DESIGN.md §7.7).
+        MachineHandler.Upgrades upgrades = rack.map(MachineRackBlockEntity::upgrades).orElse(MachineHandler.Upgrades.NONE);
+        boolean upgradesChanged = false;
         int done = 0;
         for (int i = 0; i < c.ops(); i++) {
-            if (!ws.applyOne(c.rack(), e.op, true)) {
+            MachineHandler.Operation op = e.op;
+            if (e.baseOp != null && handler.isPresent()) {
+                op = handler.get().upgrade(type.get(), e.baseOp, upgrades, false).op();
+            }
+            if (!ws.applyOne(c.rack(), op, true)) {
                 break;
             }
             done++;
+            MachineHandler.UpgradeUse use = handler.isPresent() ? handler.get().finished(type.get(), op, 1, upgrades) : null;
+            if (use != null) {
+                upgrades = new MachineHandler.Upgrades(use.slots(), use.state());
+                upgradesChanged = true;
+            }
         }
         if (done > 0) {
             ws.commit();
+            if (upgradesChanged && rack.isPresent()) {
+                rack.get().replaceUpgrades(new MachineHandler.UpgradeUse(upgrades.slots(), upgrades.state()));
+            }
         }
         dirty.add(c.rack());
         group(c.rack()).ifPresent(g -> g.members().forEach(m -> dirty.add(m)));
@@ -978,7 +1021,9 @@ final class MachineWork {
             int left = need.count();
             for (BlockPos p : from) {
                 List<ItemStack> slots = inputs(p);
-                for (int i = 0; i < slots.size() && left > 0; i++) {
+                int first = need.slot() < 0 ? 0 : need.slot();
+                int end = need.slot() < 0 ? slots.size() : Math.min(slots.size(), need.slot() + 1);
+                for (int i = first; i < end && left > 0; i++) {
                     ItemStack s = slots.get(i);
                     if (!s.isEmpty() && need.key().equals(ItemKey.of(s))) {
                         int n = Math.min(left, s.getCount());

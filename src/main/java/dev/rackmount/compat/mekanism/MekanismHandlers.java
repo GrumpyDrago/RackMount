@@ -8,6 +8,7 @@ import dev.rackmount.storage.ItemKey;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import mekanism.api.Upgrade;
 import mekanism.api.chemical.Chemical;
 import mekanism.api.chemical.ChemicalStack;
 import mekanism.api.recipes.CombinerRecipe;
@@ -15,7 +16,14 @@ import mekanism.api.recipes.ItemStackChemicalToItemStackRecipe;
 import mekanism.api.recipes.ItemStackToItemStackRecipe;
 import mekanism.api.recipes.SawmillRecipe;
 import mekanism.api.recipes.ingredients.ChemicalStackIngredient;
+import mekanism.common.block.attribute.Attribute;
+import mekanism.common.block.attribute.AttributeUpgradeSupport;
+import mekanism.common.config.MekanismConfig;
+import mekanism.common.item.interfaces.IUpgradeItem;
 import net.minecraft.core.Holder;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.item.BlockItem;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
@@ -35,8 +43,91 @@ final class MekanismHandlers {
         return (int) Math.max(1, Math.min(Integer.MAX_VALUE, needed));
     }
 
+    /** Upgrades that change what a rack does (Muffling, Anchor and the like have nothing to act on). */
+    private static final List<Upgrade> USEFUL = List.of(Upgrade.SPEED, Upgrade.ENERGY, Upgrade.CHEMICAL);
+
+    /** The upgrade slot kind of {@code upgrade}: {@code mekanism:speed} and so on. */
+    static ResourceLocation kind(Upgrade upgrade) {
+        return ResourceLocation.fromNamespaceAndPath("mekanism", upgrade.getSerializedName());
+    }
+
+    /**
+     * A Mekanism machine's slots (DESIGN.md §7.6, §7.7): its item inputs and outputs, and one slot
+     * for each upgrade it supports that matters here (Speed, Energy, Chemical), taking as many as
+     * Mekanism allows. Upgrades scale as in Mekanism, by its {@code maxUpgradeMultiplier} config;
+     * the Energy upgrade only lowers energy use: racks have no buffer for it to grow (all power
+     * comes from the Controller).
+     */
+    abstract static class Upgradable implements MachineHandler {
+        private final int inputs;
+        private final int outputs;
+
+        Upgradable(int inputs, int outputs) {
+            this.inputs = inputs;
+            this.outputs = outputs;
+        }
+
+        /** The useful upgrades the simulated machine supports, in slot order. */
+        static List<Upgrade> supported(ServerType type) {
+            Item item = BuiltInRegistries.ITEM.get(type.machineItem());
+            if (!(item instanceof BlockItem blockItem)) {
+                return List.of();
+            }
+            AttributeUpgradeSupport support = Attribute.get(blockItem.getBlock(), AttributeUpgradeSupport.class);
+            if (support == null) {
+                return List.of();
+            }
+            return USEFUL.stream().filter(support.supportedUpgrades()::contains).toList();
+        }
+
+        @Override
+        public Layout layout(ServerType type) {
+            return new Layout(inputs, outputs,
+                    supported(type).stream().map(u -> new UpgradeSlot(kind(u), u.getMax())).toList());
+        }
+
+        @Override
+        public boolean acceptsUpgrade(ServerType type, int slot, ItemStack stack) {
+            List<Upgrade> supported = supported(type);
+            return slot >= 0 && slot < supported.size() && stack.getItem() instanceof IUpgradeItem item
+                    && item.getUpgradeType(stack) == supported.get(slot);
+        }
+
+        @Override
+        public Upgraded upgrade(ServerType type, Operation op, Upgrades upgrades, boolean lent) {
+            List<Upgrade> supported = supported(type);
+            Layout layout = layout(type);
+            double speed = fraction(upgrades, layout, Upgrade.SPEED);
+            double energy = fraction(upgrades, layout, Upgrade.ENERGY);
+            double chemical = fraction(upgrades, layout, Upgrade.CHEMICAL);
+            if (speed == 0 && energy == 0 && chemical == 0) {
+                return new Upgraded(op, 1);
+            }
+            double m = MekanismConfig.general.maxUpgradeMultiplier.get();
+            // As MekanismUtils.getTicks, getEnergyPerTick and getBaseUsage.
+            int duration = (int) Math.max(1, Math.min(Integer.MAX_VALUE, op.duration() * Math.pow(m, -speed)));
+            double energyFactor = Math.pow(m, 2 * speed - energy);
+            ChemicalNeed need = op.chemical();
+            if (need != null && need.perTick() && supported.contains(Upgrade.CHEMICAL)) {
+                need = new ChemicalNeed(need.key(), Math.round(need.amount() * Math.pow(m, speed - chemical)), true);
+            }
+            return new Upgraded(new Operation(op.token(), op.needs(), op.outputs(), duration, need, op.chances(),
+                    op.fluid(), op.fluidOutputs()), energyFactor);
+        }
+
+        /** Installed upgrades of {@code upgrade} as a fraction of Mekanism's maximum. */
+        private static double fraction(Upgrades upgrades, Layout layout, Upgrade upgrade) {
+            int n = Math.min(upgrades.count(layout, kind(upgrade)), upgrade.getMax());
+            return (double) n / upgrade.getMax();
+        }
+    }
+
     /** Enriching, crushing, smelting: one item in, one item out. */
-    static final class ItemToItem implements MachineHandler {
+    static final class ItemToItem extends Upgradable {
+
+        ItemToItem() {
+            super(1, 1);
+        }
 
         @Override
         public Optional<Operation> resolve(ServerType type, List<ItemStack> inputs, Item selected, ServerLevel level) {
@@ -83,7 +174,11 @@ final class MekanismHandlers {
      * chemical comes from the rack's tank; recipes using what the tank holds come first, and those
      * whose chemical the network lacks last.
      */
-    static final class ItemChemicalToItem implements MachineHandler {
+    static final class ItemChemicalToItem extends Upgradable {
+
+        ItemChemicalToItem() {
+            super(1, 1);
+        }
 
         @Override
         public Optional<Operation> resolve(ServerType type, List<ItemStack> inputs, Item selected, ServerLevel level) {
@@ -121,7 +216,7 @@ final class MekanismHandlers {
                     List<Need> needs = List.of(new Need(ItemKey.of(stack), count(r.getItemInput().getNeededAmount(stack))));
                     long token = MachineHandlers.token(h, needs) * 31 + key.hashCode();
                     return Optional.of(new Operation(token, needs, List.of(out), type.ticksPerOperation(),
-                            new ChemicalNeed(key, perOp), List.of()));
+                            new ChemicalNeed(key, perOp, r.perTickUsage()), List.of()));
                 }
             }
             return Optional.empty();
@@ -165,7 +260,12 @@ final class MekanismHandlers {
     }
 
     /** Combiner: a main and an extra item (from two different input slots) in, one item out. */
-    static final class Combining implements MachineHandler {
+    static final class Combining extends Upgradable {
+
+        /** Main input and extra input, as the Combiner's two slots. */
+        Combining() {
+            super(2, 1);
+        }
 
         @Override
         public Optional<Operation> resolve(ServerType type, List<ItemStack> inputs, Item selected, ServerLevel level) {
@@ -214,7 +314,12 @@ final class MekanismHandlers {
     }
 
     /** Precision Sawmill: one item in, a main output and a byproduct given by chance. */
-    static final class Sawing implements MachineHandler {
+    static final class Sawing extends Upgradable {
+
+        /** Main output and byproduct, as the Sawmill's two output slots. */
+        Sawing() {
+            super(1, 2);
+        }
 
         @Override
         public Optional<Operation> resolve(ServerType type, List<ItemStack> inputs, Item selected, ServerLevel level) {

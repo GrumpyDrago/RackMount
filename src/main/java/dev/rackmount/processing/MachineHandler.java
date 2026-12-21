@@ -18,14 +18,30 @@ import net.minecraft.world.item.ItemStack;
  */
 public interface MachineHandler {
 
-    /** One input the operation takes: {@code count} of exactly {@code key}. */
-    record Need(ItemKey key, int count) {
+    /**
+     * One input the operation takes: {@code count} of exactly {@code key}, from input slot
+     * {@code slot} only, or from any input slot ({@code -1}). A grid recipe (the Assembler) takes one
+     * item from each of its grid slots, so its pattern stays in place for the next operation.
+     */
+    record Need(ItemKey key, int count, int slot) {
+        public Need(ItemKey key, int count) {
+            this(key, count, -1);
+        }
     }
 
-    /** The chemical one operation takes from the rack's tank (mB, DESIGN.md §12). */
-    record ChemicalNeed(ChemicalKey key, long amount) {
+    /**
+     * The chemical one operation takes from the rack's tank (mB, DESIGN.md §12).
+     *
+     * @param perTick the recipe takes it every tick (Mekanism's per-tick usage), so upgrades that
+     *                change the time or the chemical use scale it (DESIGN.md §7.7)
+     */
+    record ChemicalNeed(ChemicalKey key, long amount, boolean perTick) {
         public ChemicalNeed {
             amount = Math.max(1, amount);
+        }
+
+        public ChemicalNeed(ChemicalKey key, long amount) {
+            this(key, amount, false);
         }
     }
 
@@ -117,6 +133,151 @@ public interface MachineHandler {
         public Operation(long token, List<Need> needs, List<ItemStack> outputs, int duration) {
             this(token, needs, outputs, duration, null, List.of());
         }
+    }
+
+    /**
+     * An upgrade slot of a machine (DESIGN.md §7.7): what kind of item it takes (also its name in
+     * the screen, {@code upgrade.<namespace>.<path>}) and how many.
+     */
+    record UpgradeSlot(net.minecraft.resources.ResourceLocation kind, int max) {
+        public UpgradeSlot {
+            max = Math.max(1, Math.min(64, max));
+        }
+    }
+
+    /**
+     * A machine's slots (DESIGN.md §7.6): as many input and output slots as the machine the server
+     * simulates, and its upgrade slots. Slots the network supplies (fuel, energy, chemical and fluid
+     * containers) are left out. Fixed per handler (and machine), never from data.
+     */
+    record Layout(int inputs, int outputs, List<UpgradeSlot> upgrades) {
+        public static final int MAX_INPUTS = 9;
+        public static final int MAX_OUTPUTS = 4;
+        public static final int MAX_UPGRADES = 3;
+        /** One input, one output, no upgrades. */
+        public static final Layout SIMPLE = new Layout(1, 1, List.of());
+
+        public Layout {
+            if (inputs < 0 || inputs > MAX_INPUTS || outputs < 0 || outputs > MAX_OUTPUTS
+                    || upgrades.size() > MAX_UPGRADES) {
+                throw new IllegalArgumentException("bad machine layout: " + inputs + "/" + outputs + "/" + upgrades);
+            }
+            upgrades = List.copyOf(upgrades);
+        }
+
+        public static final net.minecraft.network.codec.StreamCodec<io.netty.buffer.ByteBuf, Layout> STREAM_CODEC =
+                net.minecraft.network.codec.StreamCodec.composite(
+                        net.minecraft.network.codec.ByteBufCodecs.VAR_INT, Layout::inputs,
+                        net.minecraft.network.codec.ByteBufCodecs.VAR_INT, Layout::outputs,
+                        net.minecraft.network.codec.StreamCodec.composite(
+                                net.minecraft.resources.ResourceLocation.STREAM_CODEC, UpgradeSlot::kind,
+                                net.minecraft.network.codec.ByteBufCodecs.VAR_INT, UpgradeSlot::max,
+                                UpgradeSlot::new).apply(net.minecraft.network.codec.ByteBufCodecs.list(MAX_UPGRADES)),
+                        Layout::upgrades,
+                        Layout::new);
+
+        public void write(net.minecraft.nbt.CompoundTag tag) {
+            tag.putInt("inputs", inputs);
+            tag.putInt("outputs", outputs);
+            net.minecraft.nbt.ListTag list = new net.minecraft.nbt.ListTag();
+            for (UpgradeSlot u : upgrades) {
+                net.minecraft.nbt.CompoundTag t = new net.minecraft.nbt.CompoundTag();
+                t.putString("kind", u.kind().toString());
+                t.putInt("max", u.max());
+                list.add(t);
+            }
+            tag.put("upgrades", list);
+        }
+
+        /** A saved layout; anything unreadable gives {@code fallback}. */
+        public static Layout read(net.minecraft.nbt.CompoundTag tag, Layout fallback) {
+            try {
+                List<UpgradeSlot> ups = new java.util.ArrayList<>();
+                net.minecraft.nbt.ListTag list = tag.getList("upgrades", net.minecraft.nbt.Tag.TAG_COMPOUND);
+                for (int i = 0; i < list.size(); i++) {
+                    net.minecraft.resources.ResourceLocation kind =
+                            net.minecraft.resources.ResourceLocation.tryParse(list.getCompound(i).getString("kind"));
+                    if (kind == null) {
+                        return fallback;
+                    }
+                    ups.add(new UpgradeSlot(kind, list.getCompound(i).getInt("max")));
+                }
+                return new Layout(tag.getInt("inputs"), tag.getInt("outputs"), ups);
+            } catch (IllegalArgumentException e) {
+                return fallback;
+            }
+        }
+    }
+
+    /**
+     * What the rack's upgrade slots hold (copies, in layout order) and the state the handler keeps
+     * for them in the rack, such as a grinding ball's wear (DESIGN.md §7.7).
+     */
+    record Upgrades(List<ItemStack> slots, net.minecraft.nbt.CompoundTag state) {
+        public static final Upgrades NONE = new Upgrades(List.of(), new net.minecraft.nbt.CompoundTag());
+
+        public Upgrades {
+            slots = slots.stream().map(ItemStack::copy).toList();
+            state = state.copy();
+        }
+
+        /** The stack in upgrade slot {@code i}, or empty. */
+        public ItemStack slot(int i) {
+            return i < slots.size() ? slots.get(i) : ItemStack.EMPTY;
+        }
+
+        /** How many items are in the upgrade slot of {@code kind} in {@code layout}. */
+        public int count(Layout layout, net.minecraft.resources.ResourceLocation kind) {
+            for (int i = 0; i < layout.upgrades().size(); i++) {
+                if (layout.upgrades().get(i).kind().equals(kind)) {
+                    return slot(i).getCount();
+                }
+            }
+            return 0;
+        }
+    }
+
+    /**
+     * An operation as the rack's upgrades change it, and how much its active energy draw per tick is
+     * multiplied by.
+     */
+    record Upgraded(Operation op, double energyFactor) {
+        public Upgraded {
+            energyFactor = Double.isFinite(energyFactor) && energyFactor > 0 ? energyFactor : 1;
+        }
+    }
+
+    /**
+     * What a handler changes in the rack when operations finish: its upgrade slots (in layout order)
+     * and its upgrade state. Main thread, in the same step as the operations' items.
+     */
+    record UpgradeUse(List<ItemStack> slots, net.minecraft.nbt.CompoundTag state) {
+    }
+
+    /** The machine's slots (DESIGN.md §7.6). */
+    default Layout layout(ServerType type) {
+        return Layout.SIMPLE;
+    }
+
+    /** Whether upgrade slot {@code slot} of this type's layout takes {@code stack}. */
+    default boolean acceptsUpgrade(ServerType type, int slot, ItemStack stack) {
+        return false;
+    }
+
+    /**
+     * The operation as the rack's upgrades change it (DESIGN.md §7.7). {@code lent}: the operation is
+     * a crafting job's, whose outputs are fixed, so only time, energy and chemical may change.
+     */
+    default Upgraded upgrade(ServerType type, Operation op, Upgrades upgrades, boolean lent) {
+        return new Upgraded(op, 1);
+    }
+
+    /**
+     * {@code ops} operations of {@code op} (as {@link #upgrade} gave it, not lent) finished: what the
+     * upgrades become (a grinding ball wears down), or null for no change.
+     */
+    default UpgradeUse finished(ServerType type, Operation op, int ops, Upgrades upgrades) {
+        return null;
     }
 
     /**

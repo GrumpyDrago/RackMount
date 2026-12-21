@@ -1,0 +1,39 @@
+{
+  "neoforge:conditions": [
+    {
+      "type": "neoforge:mod_loaded",
+      "modid": "enderio"
+    }
+  ],
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "GRG",
+    "IMI",
+    "ICI"
+  ],
+  "key": {
+    "G": {
+      "tag": "c:ingots/gold"
+    },
+    "R": {
+      "tag": "c:dusts/redstone"
+    },
+    "I": {
+      "tag": "c:ingots/iron"
+    },
+    "M": {
+      "item": "enderio:sag_mill"
+    },
+    "C": {
+      "item": "rackmount:cable"
+    }
+  },
+  "result": {
+    "id": "rackmount:machine_server",
+    "count": 1,
+    "components": {
+      "rackmount:server_type": "rackmount:enderio_sag_mill"
+    }
+  }
+}

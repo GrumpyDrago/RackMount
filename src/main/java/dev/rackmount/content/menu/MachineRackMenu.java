@@ -6,6 +6,7 @@ import dev.rackmount.content.blockentity.MachineRackBlockEntity;
 import dev.rackmount.content.blockentity.MachineStatus;
 import dev.rackmount.content.item.MachineServerItem;
 import dev.rackmount.data.ServerType;
+import dev.rackmount.processing.MachineHandler.Layout;
 import dev.rackmount.processing.MachineHandlers;
 import java.util.List;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -24,9 +25,11 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 
 /**
- * The Machine Rack screen (DESIGN.md §3.1, §7): server slot, input and output slots, status and
- * progress, Auto Sleep / Always Ready, and the chosen output for servers that need one
- * (stonecutter). Button ids: 0 = toggle sleep mode, 1 = previous output, 2 = next output.
+ * The Machine Rack screen (DESIGN.md §3.1, §7): server slot, the input, output and upgrade slots of
+ * the rack's layout (§7.6), status and progress, Auto Sleep / Always Ready, and the chosen output for
+ * servers that need one (stonecutter). Button ids: 0 = toggle sleep mode, 1 = previous output,
+ * 2 = next output. The layout travels with the open-screen packet; when it changes (another server
+ * went in) the screen is opened again with the new one.
  */
 public final class MachineRackMenu extends AbstractContainerMenu {
 
@@ -34,7 +37,10 @@ public final class MachineRackMenu extends AbstractContainerMenu {
     public static final int BUTTON_PREVIOUS = 1;
     public static final int BUTTON_NEXT = 2;
 
-    private static final int SLOTS = MachineRackBlockEntity.SLOTS;
+    /** Panel width: room for a 3x3 grid, two output columns and an upgrade column. */
+    public static final int WIDTH = 196;
+    public static final int INVENTORY_X = 18;
+    public static final int UPGRADE_X = 170;
     private static final int DATA_STATUS = 0;
     private static final int DATA_PROGRESS = 1;
     private static final int DATA_SELECTED = 2;
@@ -54,10 +60,15 @@ public final class MachineRackMenu extends AbstractContainerMenu {
     private final ContainerLevelAccess access;
     /** Server side only. */
     private final MachineRackBlockEntity rack;
+    private final Layout layout;
+    /** Menu slots that are the rack's (server, inputs, outputs, upgrades); the player's follow. */
+    private final int rackSlots;
+    private final Player player;
+    private boolean reopening;
 
     /** Server side. */
     public MachineRackMenu(int containerId, Inventory inventory, MachineRackBlockEntity rack) {
-        this(containerId, inventory, rack.slots(), new ContainerData() {
+        this(containerId, inventory, rack.slots(), rack.layout(), new ContainerData() {
             @Override
             public int get(int index) {
                 return switch (index) {
@@ -93,21 +104,46 @@ public final class MachineRackMenu extends AbstractContainerMenu {
         }, ContainerLevelAccess.create(rack.getLevel(), rack.getBlockPos()), rack);
     }
 
+    /** Server side: what the open-screen packet carries after the rack's position. */
+    public static void writeOpen(RegistryFriendlyByteBuf buf, MachineRackBlockEntity rack) {
+        buf.writeBlockPos(rack.getBlockPos());
+        Layout.STREAM_CODEC.encode(buf, rack.layout());
+    }
+
     /** Client side, from the open-screen packet. */
     public static MachineRackMenu client(int containerId, Inventory inventory, RegistryFriendlyByteBuf buf) {
         buf.readBlockPos();
-        return new MachineRackMenu(containerId, inventory, new SimpleContainer(SLOTS), new SimpleContainerData(DATA_COUNT),
-                ContainerLevelAccess.NULL, null);
+        Layout layout = Layout.STREAM_CODEC.decode(buf);
+        return new MachineRackMenu(containerId, inventory, new SimpleContainer(MachineRackBlockEntity.SLOTS), layout,
+                new SimpleContainerData(DATA_COUNT), ContainerLevelAccess.NULL, null);
     }
 
-    private MachineRackMenu(int containerId, Inventory inventory, Container slots, ContainerData data,
+    /** Where input {@code i} of {@code count} sits: a column of up to three, else a 3-wide grid. */
+    public static int[] inputPos(int i, int count) {
+        if (count <= 3) {
+            return new int[] {60, 35 + (2 * i - (count - 1)) * 9};
+        }
+        return new int[] {42 + (i % 3) * 18, 17 + (i / 3) * 18};
+    }
+
+    /** Where output {@code i} of {@code count} sits: a row of up to two, else two by two. */
+    public static int[] outputPos(int i, int count) {
+        if (count <= 2) {
+            return new int[] {137 + (2 * i - (count - 1)) * 9, 35};
+        }
+        return new int[] {128 + (i % 2) * 18, 26 + (i / 2) * 18};
+    }
+
+    private MachineRackMenu(int containerId, Inventory inventory, Container slots, Layout layout, ContainerData data,
                             ContainerLevelAccess access, MachineRackBlockEntity rack) {
         super(RackmountMenus.MACHINE_RACK.get(), containerId);
-        checkContainerSize(slots, SLOTS);
+        checkContainerSize(slots, MachineRackBlockEntity.SLOTS);
         this.data = data;
         this.access = access;
         this.rack = rack;
-        addSlot(new Slot(slots, MachineRackBlockEntity.SERVER, 17, 35) {
+        this.layout = layout;
+        this.player = inventory.player;
+        addSlot(new Slot(slots, MachineRackBlockEntity.SERVER, 8, 17) {
             @Override
             public boolean mayPlace(ItemStack stack) {
                 return stack.getItem() instanceof MachineServerItem;
@@ -118,19 +154,66 @@ public final class MachineRackMenu extends AbstractContainerMenu {
                 return 1;
             }
         });
-        for (int i = 0; i < MachineRackBlockEntity.INPUTS; i++) {
-            addSlot(new Slot(slots, MachineRackBlockEntity.FIRST_INPUT + i, 44, 17 + i * 18));
+        for (int i = 0; i < layout.inputs(); i++) {
+            int[] at = inputPos(i, layout.inputs());
+            addSlot(new Slot(slots, MachineRackBlockEntity.FIRST_INPUT + i, at[0], at[1]));
         }
-        for (int i = 0; i < MachineRackBlockEntity.OUTPUTS; i++) {
-            addSlot(new Slot(slots, MachineRackBlockEntity.FIRST_OUTPUT + i, 98 + (i % 2) * 18, 26 + (i / 2) * 18) {
+        for (int i = 0; i < layout.outputs(); i++) {
+            int[] at = outputPos(i, layout.outputs());
+            addSlot(new Slot(slots, MachineRackBlockEntity.FIRST_OUTPUT + i, at[0], at[1]) {
                 @Override
                 public boolean mayPlace(ItemStack stack) {
                     return false;
                 }
             });
         }
-        MenuLayout.addPlayerInventory(this::addSlot, inventory, 8, 84);
+        for (int i = 0; i < layout.upgrades().size(); i++) {
+            int max = layout.upgrades().get(i).max();
+            addSlot(new Slot(slots, MachineRackBlockEntity.FIRST_UPGRADE + i, UPGRADE_X, 17 + i * 18) {
+                @Override
+                public boolean mayPlace(ItemStack stack) {
+                    return container.canPlaceItem(getContainerSlot(), stack);
+                }
+
+                @Override
+                public int getMaxStackSize() {
+                    return max;
+                }
+
+                @Override
+                public int getMaxStackSize(ItemStack stack) {
+                    return Math.min(max, stack.getMaxStackSize());
+                }
+            });
+        }
+        rackSlots = this.slots.size();
+        MenuLayout.addPlayerInventory(this::addSlot, inventory, INVENTORY_X, 84);
         addDataSlots(data);
+    }
+
+    /** The slots this screen shows (DESIGN.md §7.6). */
+    public Layout layout() {
+        return layout;
+    }
+
+    /** Menu slots that are the rack's: server, inputs, outputs, upgrades. */
+    public int rackSlots() {
+        return rackSlots;
+    }
+
+    /** Server: another server changed the rack's layout, so the screen opens again with the new one. */
+    @Override
+    public void broadcastChanges() {
+        super.broadcastChanges();
+        if (rack != null && !reopening && !rack.layout().equals(layout)
+                && player instanceof net.minecraft.server.level.ServerPlayer serverPlayer && !rack.isRemoved()) {
+            reopening = true;
+            serverPlayer.server.execute(() -> {
+                if (serverPlayer.containerMenu == this && !rack.isRemoved()) {
+                    dev.rackmount.content.block.MachineRackBlock.open(serverPlayer, rack);
+                }
+            });
+        }
     }
 
     public MachineStatus status() {
@@ -245,12 +328,21 @@ public final class MachineRackMenu extends AbstractContainerMenu {
         ItemStack stack = slot.getItem();
         ItemStack original = stack.copy();
         boolean moved;
-        if (index < SLOTS) {
-            moved = moveItemStackTo(stack, SLOTS, slots.size(), true);
+        int firstUpgrade = 1 + layout.inputs() + layout.outputs();
+        if (index < rackSlots) {
+            moved = moveItemStackTo(stack, rackSlots, slots.size(), true);
         } else if (stack.getItem() instanceof MachineServerItem) {
             moved = moveItemStackTo(stack, 0, 1, false);
         } else {
-            moved = moveItemStackTo(stack, 1, 1 + MachineRackBlockEntity.INPUTS, false);
+            moved = false;
+            for (int i = firstUpgrade; i < rackSlots && !moved; i++) {
+                if (slots.get(i).mayPlace(stack)) {
+                    moved = moveItemStackTo(stack, i, i + 1, false); // upgrades go to their slot first
+                }
+            }
+            if (!moved) {
+                moved = moveItemStackTo(stack, 1, 1 + layout.inputs(), false);
+            }
         }
         if (!moved) {
             return ItemStack.EMPTY;

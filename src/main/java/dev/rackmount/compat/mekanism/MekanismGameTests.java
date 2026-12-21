@@ -617,4 +617,105 @@ public final class MekanismGameTests {
         h.assertTrue(byMachine.equals(List.of(enricher)), "the enrichment chamber picks " + byMachine);
         h.succeed();
     }
+
+    // ---- slots and upgrades (DESIGN.md §7.6, §7.7) ------------------------------------------------------
+
+    private static dev.rackmount.data.ServerType type(String name) {
+        return dev.rackmount.data.ServerTypes.get(ResourceLocation.fromNamespaceAndPath(NS, "mekanism_" + name))
+                .orElseThrow(() -> new GameTestAssertException("no server type mekanism_" + name));
+    }
+
+    private static dev.rackmount.processing.MachineHandler handler(dev.rackmount.data.ServerType type) {
+        return dev.rackmount.processing.MachineHandlers.get(type.handler()).orElseThrow();
+    }
+
+    private static dev.rackmount.processing.MachineHandler.Upgrades upgrades(ItemStack... slots) {
+        return new dev.rackmount.processing.MachineHandler.Upgrades(List.of(slots), new net.minecraft.nbt.CompoundTag());
+    }
+
+    /**
+     * Each machine has its own slots and the upgrade slots Mekanism lets it take; upgrades scale time,
+     * energy and per-tick chemical as Mekanism does, and the Energy upgrade only lowers energy use.
+     */
+    @GameTest(template = "empty", templateNamespace = NS, batch = "slots17", timeoutTicks = 100)
+    public static void mekanismLayoutsAndUpgradeMath(GameTestHelper h) {
+        var enrich = type("enrichment_chamber");
+        var purify = type("purification_chamber");
+        var combiner = type("combiner");
+        var sawmill = type("precision_sawmill");
+        var e = handler(enrich).layout(enrich);
+        h.assertTrue(e.inputs() == 1 && e.outputs() == 1, "enrichment chamber slots " + e);
+        h.assertTrue(e.upgrades().stream().map(u -> u.kind().getPath()).toList().equals(List.of("speed", "energy")),
+                "enrichment chamber upgrades " + e.upgrades());
+        var p = handler(purify).layout(purify);
+        h.assertTrue(p.upgrades().stream().map(u -> u.kind().getPath()).toList().equals(List.of("speed", "energy", "chemical")),
+                "purification chamber upgrades " + p.upgrades());
+        h.assertTrue(p.upgrades().get(0).max() == 8, "speed max " + p.upgrades().get(0).max());
+        h.assertTrue(handler(combiner).layout(combiner).inputs() == 2, "combiner inputs");
+        h.assertTrue(handler(sawmill).layout(sawmill).outputs() == 2, "sawmill outputs");
+        ItemStack speed = new ItemStack(mek("upgrade_speed"), 8);
+        ItemStack energy = new ItemStack(mek("upgrade_energy"), 8);
+        ItemStack chemical = new ItemStack(mek("upgrade_chemical"), 8);
+        h.assertTrue(handler(purify).acceptsUpgrade(purify, 0, speed) && !handler(purify).acceptsUpgrade(purify, 1, speed)
+                && handler(purify).acceptsUpgrade(purify, 1, energy) && handler(purify).acceptsUpgrade(purify, 2, chemical)
+                && !handler(purify).acceptsUpgrade(purify, 0, new ItemStack(Items.COBBLESTONE)), "upgrade slots accept the wrong items");
+
+        double m = mekanism.common.config.MekanismConfig.general.maxUpgradeMultiplier.get();
+        var op = handler(purify).resolve(purify, List.of(new ItemStack(Items.IRON_ORE)), null, h.getLevel(),
+                new dev.rackmount.processing.MachineHandler.Chemicals(OXYGEN, java.util.Set.of())).orElseThrow();
+        h.assertTrue(op.chemical() != null && op.chemical().perTick(), "purifying takes oxygen per tick: " + op.chemical());
+        var none = handler(purify).upgrade(purify, op, upgrades(), false);
+        h.assertTrue(none.op().duration() == 200 && none.energyFactor() == 1, "no upgrades changed the operation");
+        var fast = handler(purify).upgrade(purify, op, upgrades(speed), false);
+        h.assertTrue(fast.op().duration() == (int) (200 * Math.pow(m, -1)), "8 speed: " + fast.op().duration() + " ticks");
+        h.assertTrue(Math.abs(fast.energyFactor() - m * m) < 1e-9, "8 speed draws x" + fast.energyFactor());
+        h.assertTrue(fast.op().chemical().amount() == Math.round(op.chemical().amount() * m),
+                "8 speed takes " + fast.op().chemical().amount() + " oxygen of " + op.chemical().amount());
+        var thrifty = handler(purify).upgrade(purify, op, upgrades(speed, energy, chemical), false);
+        h.assertTrue(Math.abs(thrifty.energyFactor() - m) < 1e-9, "8 speed, 8 energy draws x" + thrifty.energyFactor());
+        h.assertTrue(thrifty.op().chemical().amount() == op.chemical().amount(), "8 speed, 8 chemical takes "
+                + thrifty.op().chemical().amount());
+        var half = handler(purify).upgrade(purify, op, upgrades(ItemStack.EMPTY, new ItemStack(mek("upgrade_energy"), 4)), false);
+        h.assertTrue(Math.abs(half.energyFactor() - Math.pow(m, -0.5)) < 1e-9 && half.op().duration() == 200,
+                "4 energy: x" + half.energyFactor() + ", " + half.op().duration() + " ticks");
+        // An item-per-operation chemical (the infuser's) does not scale.
+        var infuser = type("metallurgic_infuser");
+        var inf = handler(infuser).resolve(infuser, List.of(new ItemStack(Items.COPPER_INGOT)), null, h.getLevel(),
+                new dev.rackmount.processing.MachineHandler.Chemicals(REDSTONE, java.util.Set.of())).orElseThrow();
+        long infSpeed = handler(infuser).upgrade(infuser, inf, upgrades(speed), false).op().chemical().amount();
+        h.assertTrue(infSpeed == inf.chemical().amount(), "the infuser's redstone scaled: " + infSpeed);
+        h.succeed();
+    }
+
+    /** Speed and Energy upgrades in a rack: the ore is enriched in a tenth of the time, and the upgrades stay. */
+    @GameTest(template = "empty", templateNamespace = NS, batch = "slots17", timeoutTicks = 1200)
+    public static void speedUpgradesRunInARack(GameTestHelper h) {
+        buildCore(h);
+        BlockPos at = CONTROLLER.east();
+        h.setBlock(at, RackmountBlocks.MACHINE_RACK.get());
+        long[] started = new long[1];
+        h.startSequence()
+                .thenWaitUntil(() -> ready(h))
+                .thenExecute(() -> {
+                    MachineRackBlockEntity rack = rack(h, at);
+                    rack.slots().setItem(MachineRackBlockEntity.SERVER, server("enrichment_chamber"));
+                    h.assertTrue(rack.slots().canPlaceItem(MachineRackBlockEntity.FIRST_UPGRADE, new ItemStack(mek("upgrade_speed")))
+                            && !rack.slots().canPlaceItem(MachineRackBlockEntity.FIRST_UPGRADE, new ItemStack(mek("upgrade_energy")))
+                            && !rack.slots().canPlaceItem(MachineRackBlockEntity.FIRST_UPGRADE + 2, new ItemStack(mek("upgrade_chemical"))),
+                            "the rack's upgrade slots take the wrong items");
+                    rack.slots().setItem(MachineRackBlockEntity.FIRST_UPGRADE, new ItemStack(mek("upgrade_speed"), 8));
+                    rack.slots().setItem(MachineRackBlockEntity.FIRST_UPGRADE + 1, new ItemStack(mek("upgrade_energy"), 8));
+                    rack.slots().setItem(MachineRackBlockEntity.FIRST_INPUT, new ItemStack(Items.IRON_ORE, 4));
+                    started[0] = h.getTick();
+                })
+                .thenWaitUntil(() -> h.assertTrue(count(rack(h, at), mek("dust_iron")) == 8, "dust " + count(rack(h, at), mek("dust_iron"))))
+                .thenExecute(() -> {
+                    long took = h.getTick() - started[0];
+                    h.assertTrue(took < 4 * 200 / 2, "4 operations took " + took + " ticks");
+                    h.assertTrue(rack(h, at).slots().getItem(MachineRackBlockEntity.FIRST_UPGRADE).getCount() == 8
+                            && rack(h, at).slots().getItem(MachineRackBlockEntity.FIRST_UPGRADE + 1).getCount() == 8,
+                            "upgrades were used up");
+                })
+                .thenSucceed();
+    }
 }

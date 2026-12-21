@@ -670,6 +670,50 @@ public final class NetworkManager {
      * What a broken rack held that cannot be dropped (chemicals, fluids): into its network's storage;
      * what does not fit, or has no running network, is logged as lost.
      */
+    /**
+     * Items a block put out, such as Machine Rack slots its new server does not have (DESIGN.md
+     * §7.6): into the storage of the running network at {@code pos}, and what it does not take
+     * dropped there. Without a running network they all drop.
+     */
+    public void storeOrDrop(BlockPos pos, List<net.minecraft.world.item.ItemStack> stacks, String what) {
+        requireMainThread(level);
+        Map<dev.rackmount.storage.ItemKey, Long> items = new java.util.LinkedHashMap<>();
+        for (net.minecraft.world.item.ItemStack s : stacks) {
+            if (!s.isEmpty()) {
+                items.merge(dev.rackmount.storage.ItemKey.of(s), (long) s.getCount(), Long::sum);
+            }
+        }
+        if (items.isEmpty()) {
+            return;
+        }
+        BlockPos at = pos.immutable();
+        Running r = runningAt(at);
+        RuntimeService service = RuntimeService.current(level.getServer());
+        Transit t = new Transit(items, Map.of(), Map.of());
+        if (r == null || service == null) {
+            drop(at, items);
+            return;
+        }
+        service.transfer(r.host, t::storeInto, left -> {
+            if (!left.items().isEmpty()) {
+                LOGGER.debug("{} at {}: storage took only part, dropping {}", what, at, left.items());
+            }
+            drop(at, left.items());
+        }, () -> drop(at, items));
+    }
+
+    private void drop(BlockPos pos, Map<dev.rackmount.storage.ItemKey, Long> items) {
+        items.forEach((key, count) -> {
+            long left = count;
+            int max = key.toStack(1).getMaxStackSize();
+            while (left > 0) {
+                int n = (int) Math.min(left, max);
+                Block.popResource(level, pos, key.toStack(n));
+                left -= n;
+            }
+        });
+    }
+
     private void storeOrLose(BlockPos pos, Transit t, String what) {
         if (t.isEmpty()) {
             return;

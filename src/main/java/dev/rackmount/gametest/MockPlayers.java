@@ -12,13 +12,23 @@ import net.neoforged.neoforge.network.registration.ChannelAttributes;
  * Mock players in GameTests never negotiated mod channels, and sending on a channel a connection
  * does not have throws. This allows the channels the tests' screens use, plus those other loaded
  * mods send to every player (Mekanism resets each client when any player logs out; Jade pings
- * each player that logs in, so those channels are added before anyone hears of the login).
+ * each player that logs in; EnderIO sends its soul data with the datapack sync, which comes before
+ * the login event, so the channels are added at whichever comes first).
  */
 public final class MockPlayers {
 
     private static final List<ResourceLocation> OTHER_MODS = List.of(
             ResourceLocation.fromNamespaceAndPath("mekanism", "reset_client"),
-            ResourceLocation.fromNamespaceAndPath("jade", "server_ping_v1"));
+            ResourceLocation.fromNamespaceAndPath("jade", "server_ping_v1"),
+            // Every clientbound EnderIO 8.2 payload: some go out with the datapack sync, others to
+            // all players when travel anchors, capacitor banks or conduits change.
+            eio("powered_spawner_soul"), eio("soul_engine_soul"), eio("farm_soul"), eio("solar_soul"),
+            eio("sync_travel_data"), eio("add_travel_target"), eio("remove_travel_target"),
+            eio("sync_capacitor_bank"), eio("remove_capacitor_bank"), eio("conduit_list"), eio("conduit_extra_gui_data"));
+
+    private static ResourceLocation eio(String path) {
+        return ResourceLocation.fromNamespaceAndPath("enderio", path);
+    }
 
     private MockPlayers() {
     }
@@ -28,13 +38,23 @@ public final class MockPlayers {
      * channels as it logs in. Real players are never touched (they negotiate their channels).
      */
     public static void register(IEventBus gameBus) {
-        gameBus.addListener(EventPriority.HIGHEST, (PlayerEvent.PlayerLoggedInEvent e) -> {
-            if (e.getEntity() instanceof ServerPlayer p
-                    && p.connection.getConnection().channel() instanceof io.netty.channel.embedded.EmbeddedChannel
-                    && "test-mock-player".equals(p.getGameProfile().getName())) {
-                ChannelAttributes.getOrCreateAdHocChannels(p.connection.getConnection()).addAll(OTHER_MODS);
+        gameBus.addListener(EventPriority.HIGHEST, (net.neoforged.neoforge.event.OnDatapackSyncEvent e) -> {
+            if (e.getPlayer() != null) {
+                allowOtherMods(e.getPlayer());
             }
         });
+        gameBus.addListener(EventPriority.HIGHEST, (PlayerEvent.PlayerLoggedInEvent e) -> {
+            if (e.getEntity() instanceof ServerPlayer p) {
+                allowOtherMods(p);
+            }
+        });
+    }
+
+    private static void allowOtherMods(ServerPlayer p) {
+        if (p.connection.getConnection().channel() instanceof io.netty.channel.embedded.EmbeddedChannel
+                && "test-mock-player".equals(p.getGameProfile().getName())) {
+            ChannelAttributes.getOrCreateAdHocChannels(p.connection.getConnection()).addAll(OTHER_MODS);
+        }
     }
 
     public static void allow(ServerPlayer p, List<ResourceLocation> channels) {

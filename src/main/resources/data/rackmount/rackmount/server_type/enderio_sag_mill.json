@@ -1,0 +1,14 @@
+{
+  "required_mods": [
+    "enderio"
+  ],
+  "machine_item": "enderio:sag_mill",
+  "recipe_types": [
+    "enderio:sag_milling"
+  ],
+  "handler": "rackmount:enderio/sag_milling",
+  "ticks_per_operation": 120,
+  "energy_per_tick": 30,
+  "idle_energy_per_tick": 10,
+  "tier": 2
+}

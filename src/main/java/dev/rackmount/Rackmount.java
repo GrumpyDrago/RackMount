@@ -49,6 +49,9 @@ public final class Rackmount {
         if (ModList.get().isLoaded("mekanism")) {
             dev.rackmount.compat.mekanism.MekanismCompat.init(modBus); // only class-loaded with Mekanism (rule 7)
         }
+        if (ModList.get().isLoaded("enderio")) {
+            dev.rackmount.compat.enderio.EnderIOCompat.init(modBus); // only class-loaded with EnderIO (rule 7)
+        }
         if (ModList.get().isLoaded("computercraft")) {
             dev.rackmount.compat.computercraft.ComputerCraftCompat.init(modBus); // only with CC: Tweaked (rule 7)
         }

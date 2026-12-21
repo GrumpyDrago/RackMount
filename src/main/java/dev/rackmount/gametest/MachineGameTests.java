@@ -415,7 +415,7 @@ public final class MachineGameTests {
             }
             // Random player-like moves on rack 1's inputs.
             Container c = rack(h, 1).slots();
-            int slot = MachineRackBlockEntity.FIRST_INPUT + random.nextInt(MachineRackBlockEntity.INPUTS);
+            int slot = MachineRackBlockEntity.FIRST_INPUT + random.nextInt(rack(h, 1).layout().inputs());
             switch (random.nextInt(4)) {
                 case 0 -> { // take some out
                     ItemStack s = c.getItem(slot);
@@ -434,15 +434,16 @@ public final class MachineGameTests {
                     }
                 }
                 case 2 -> { // move between input slots
-                    int other = MachineRackBlockEntity.FIRST_INPUT + random.nextInt(MachineRackBlockEntity.INPUTS);
+                    int other = MachineRackBlockEntity.FIRST_INPUT + random.nextInt(rack(h, 1).layout().inputs());
                     if (other != slot && c.getItem(other).isEmpty()) {
                         c.setItem(other, c.getItem(slot).copy());
                         c.setItem(slot, ItemStack.EMPTY);
                     }
                 }
                 default -> { // take finished stairs out of either rack
-                    Container out = rack(h, 1 + random.nextInt(2)).slots();
-                    int o = MachineRackBlockEntity.FIRST_OUTPUT + random.nextInt(MachineRackBlockEntity.OUTPUTS);
+                    MachineRackBlockEntity from = rack(h, 1 + random.nextInt(2));
+                    Container out = from.slots();
+                    int o = MachineRackBlockEntity.FIRST_OUTPUT + random.nextInt(from.layout().outputs());
                     if (out.getItem(o).is(Items.COBBLESTONE_STAIRS)) {
                         stairsTaken[0] += out.removeItem(o, out.getItem(o).getCount()).getCount();
                     }
@@ -471,8 +472,8 @@ public final class MachineGameTests {
                     // Put everything back and let it finish.
                     started[0] = false;
                     if (aside[0] > 0) {
-                        rack(h, 1).slots().setItem(MachineRackBlockEntity.FIRST_INPUT + 2,
-                                new ItemStack(Items.COBBLESTONE, aside[0] + count(rack(h, 1).slots().getItem(MachineRackBlockEntity.FIRST_INPUT + 2))));
+                        rack(h, 1).slots().setItem(MachineRackBlockEntity.FIRST_INPUT,
+                                new ItemStack(Items.COBBLESTONE, aside[0] + count(rack(h, 1).slots().getItem(MachineRackBlockEntity.FIRST_INPUT))));
                         aside[0] = 0;
                     }
                 })

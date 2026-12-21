@@ -5,6 +5,9 @@ import dev.rackmount.content.RackmountBlockEntities;
 import dev.rackmount.content.item.MachineServerItem;
 import dev.rackmount.data.ServerType;
 import dev.rackmount.data.ServerTypes;
+import dev.rackmount.processing.MachineHandler;
+import dev.rackmount.processing.MachineHandler.Layout;
+import dev.rackmount.processing.MachineHandlers;
 import dev.rackmount.storage.ChemicalKey;
 import dev.rackmount.storage.FluidKey;
 import dev.rackmount.world.NetworkManager;
@@ -26,9 +29,15 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.state.BlockState;
 
 /**
- * A Machine Rack (DESIGN.md §3.1, §7): one Machine Server, {@value #INPUTS} input slots and
- * {@value #OUTPUTS} output slots. Players fill the inputs and take the outputs in its screen; the
- * Interface Adapters may later do the same. Hoppers and pipes cannot reach the slots (§14.3).
+ * A Machine Rack (DESIGN.md §3.1, §7): one Machine Server and the slots of the machine it simulates
+ * (§7.6): inputs, outputs and upgrades, as many as that machine has. Players fill the inputs and
+ * upgrades and take the outputs in its screen; Interface Adapters may later do the same. Hoppers and
+ * pipes cannot reach the slots (§14.3).
+ *
+ * <p>The container always has room for the largest layout; only the slots of the current layout
+ * are used. When a server with another layout goes in, whatever sits in slots the new layout does
+ * not have goes into the network's storage, or drops (§7.6). Without a server, the rack keeps the
+ * last layout and its items.
  *
  * <p>It never ticks (CLAUDE.md rule 4): its network's thread keeps time and energy, and the main
  * thread ({@code world/MachineWork}) takes inputs and adds outputs here, in one step per operation,
@@ -36,16 +45,23 @@ import net.minecraft.world.level.block.state.BlockState;
  */
 public final class MachineRackBlockEntity extends RackBlockEntity {
 
-    /** Slot layout (fixed: the rack screen is laid out for it). */
+    /** Container slots: the server, then room for the largest layout's inputs, outputs and upgrades. */
     public static final int SERVER = 0;
-    public static final int INPUTS = 3;
-    public static final int OUTPUTS = 4;
     public static final int FIRST_INPUT = 1;
-    public static final int FIRST_OUTPUT = FIRST_INPUT + INPUTS;
-    public static final int SLOTS = FIRST_OUTPUT + OUTPUTS;
+    public static final int FIRST_OUTPUT = FIRST_INPUT + Layout.MAX_INPUTS;
+    public static final int FIRST_UPGRADE = FIRST_OUTPUT + Layout.MAX_OUTPUTS;
+    public static final int SLOTS = FIRST_UPGRADE + Layout.MAX_UPGRADES;
+    /** The layout before a server was ever installed: nothing but the server slot. */
+    public static final Layout EMPTY_LAYOUT = new Layout(0, 0, List.of());
+    /** The fixed layout of racks saved before layouts (3 inputs, 4 outputs), for loading them. */
+    private static final Layout LEGACY_LAYOUT = new Layout(3, 4, List.of());
 
     private final NonNullList<ItemStack> items = NonNullList.withSize(SLOTS, ItemStack.EMPTY);
     private final Slots slots = new Slots();
+    /** The slots in use: the installed server's, or the last one's. */
+    private Layout layout = EMPTY_LAYOUT;
+    /** What the handler keeps for the upgrades (a grinding ball in use); cleared when the layout changes. */
+    private CompoundTag upgradeState = new CompoundTag();
     private boolean autoSleep = true;
     /** The stonecutter output chosen in the screen, or null. */
     private Item selected;
@@ -108,35 +124,109 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
         return typeId().flatMap(ServerTypes::get);
     }
 
-    /** Copies of the input slots, in order. */
-    public List<ItemStack> inputs() {
-        List<ItemStack> out = new ArrayList<>(INPUTS);
-        for (int i = 0; i < INPUTS; i++) {
-            out.add(items.get(FIRST_INPUT + i).copy());
-        }
-        return out;
+    /** The slots in use (DESIGN.md §7.6). */
+    public Layout layout() {
+        return layout;
     }
 
-    /** Copies of the output slots, in order. */
+    /** The handler of the installed server's type, if it is known. */
+    public Optional<MachineHandler> handler() {
+        return type().flatMap(t -> MachineHandlers.get(t.handler()));
+    }
+
+    /**
+     * Main thread: makes the slots in use those of the installed server (DESIGN.md §7.6). Items in
+     * slots the new layout does not have go into the network's storage, or drop. Nothing happens
+     * without a (known) server.
+     */
+    public void settleLayout() {
+        if (!(level instanceof ServerLevel serverLevel)) {
+            return;
+        }
+        Optional<ServerType> type = type();
+        Optional<Layout> wanted = type.flatMap(t -> MachineHandlers.get(t.handler()).map(h -> h.layout(t)));
+        if (wanted.isEmpty() || wanted.get().equals(layout)) {
+            return;
+        }
+        Layout next = wanted.get();
+        MachineHandler handler = MachineHandlers.get(type.get().handler()).orElseThrow();
+        List<ItemStack> evicted = new ArrayList<>();
+        for (int i = 0; i < Layout.MAX_INPUTS; i++) {
+            if (i >= next.inputs()) {
+                evict(FIRST_INPUT + i, evicted);
+            }
+        }
+        for (int i = 0; i < Layout.MAX_OUTPUTS; i++) {
+            if (i >= next.outputs()) {
+                evict(FIRST_OUTPUT + i, evicted);
+            }
+        }
+        for (int i = 0; i < Layout.MAX_UPGRADES; i++) {
+            ItemStack stack = items.get(FIRST_UPGRADE + i);
+            boolean keep = i < next.upgrades().size() && i < layout.upgrades().size()
+                    && next.upgrades().get(i).equals(layout.upgrades().get(i))
+                    && handler.acceptsUpgrade(type.get(), i, stack);
+            if (!keep) {
+                evict(FIRST_UPGRADE + i, evicted);
+            }
+        }
+        layout = next;
+        upgradeState = new CompoundTag();
+        setChanged();
+        NetworkManager.get(serverLevel).storeOrDrop(worldPosition, evicted, "Machine Rack");
+        notifyManager(false);
+    }
+
+    private void evict(int slot, List<ItemStack> into) {
+        if (!items.get(slot).isEmpty()) {
+            into.add(items.get(slot));
+            items.set(slot, ItemStack.EMPTY);
+        }
+    }
+
+    /** Copies of the input slots in use, in order. */
+    public List<ItemStack> inputs() {
+        return copies(FIRST_INPUT, layout.inputs());
+    }
+
+    /** Copies of the output slots in use, in order. */
     public List<ItemStack> outputs() {
-        List<ItemStack> out = new ArrayList<>(OUTPUTS);
-        for (int i = 0; i < OUTPUTS; i++) {
-            out.add(items.get(FIRST_OUTPUT + i).copy());
+        return copies(FIRST_OUTPUT, layout.outputs());
+    }
+
+    /** Copies of the upgrade slots in use and the upgrade state (DESIGN.md §7.7). */
+    public MachineHandler.Upgrades upgrades() {
+        return new MachineHandler.Upgrades(copies(FIRST_UPGRADE, layout.upgrades().size()), upgradeState);
+    }
+
+    private List<ItemStack> copies(int first, int count) {
+        List<ItemStack> out = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
+            out.add(items.get(first + i).copy());
         }
         return out;
     }
 
     /**
-     * Main thread, from {@code MachineWork}: replaces the input and output slots in one step (the
-     * caller checked the whole operation on copies first).
+     * Main thread, from {@code MachineWork}: replaces the input and output slots in use in one step
+     * (the caller checked the whole operation on copies first).
      */
     public void replaceInputsAndOutputs(List<ItemStack> inputs, List<ItemStack> outputs) {
-        for (int i = 0; i < INPUTS; i++) {
+        for (int i = 0; i < layout.inputs() && i < inputs.size(); i++) {
             items.set(FIRST_INPUT + i, inputs.get(i));
         }
-        for (int i = 0; i < OUTPUTS; i++) {
+        for (int i = 0; i < layout.outputs() && i < outputs.size(); i++) {
             items.set(FIRST_OUTPUT + i, outputs.get(i));
         }
+        setChanged();
+    }
+
+    /** Main thread, from {@code MachineWork}: what the upgrades became as operations finished. */
+    public void replaceUpgrades(MachineHandler.UpgradeUse use) {
+        for (int i = 0; i < layout.upgrades().size() && i < use.slots().size(); i++) {
+            items.set(FIRST_UPGRADE + i, use.slots().get(i));
+        }
+        upgradeState = use.state().copy();
         setChanged();
     }
 
@@ -286,6 +376,9 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
 
     private void slotChanged(int slot) {
         setChanged();
+        if (slot == SERVER) {
+            settleLayout();
+        }
         notifyManager(slot == SERVER);
     }
 
@@ -293,6 +386,12 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
     protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
         super.saveAdditional(tag, registries);
         ContainerHelper.saveAllItems(tag, items, registries);
+        CompoundTag layoutTag = new CompoundTag();
+        layout.write(layoutTag);
+        tag.put("layout", layoutTag);
+        if (!upgradeState.isEmpty()) {
+            tag.put("upgrade_state", upgradeState.copy());
+        }
         tag.putBoolean("auto_sleep", autoSleep);
         if (selected != null) {
             tag.putString("selected", BuiltInRegistries.ITEM.getKey(selected).toString());
@@ -330,6 +429,20 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
             items.set(i, ItemStack.EMPTY);
         }
         ContainerHelper.loadAllItems(tag, items, registries);
+        if (tag.contains("layout")) {
+            layout = Layout.read(tag.getCompound("layout"), LEGACY_LAYOUT);
+        } else {
+            // Saved with the fixed layout: its outputs were slots 4..7. The first look at the
+            // rack's recipe settles the real layout (DESIGN.md §7.6).
+            for (int i = 0; i < LEGACY_LAYOUT.outputs(); i++) {
+                int from = FIRST_INPUT + LEGACY_LAYOUT.inputs() + i;
+                ItemStack stack = items.get(from);
+                items.set(from, ItemStack.EMPTY);
+                items.set(FIRST_OUTPUT + i, stack);
+            }
+            layout = LEGACY_LAYOUT;
+        }
+        upgradeState = tag.getCompound("upgrade_state").copy();
         autoSleep = !tag.contains("auto_sleep") || tag.getBoolean("auto_sleep");
         selected = null;
         if (tag.contains("selected")) {
@@ -395,7 +508,15 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
             if (slot == SERVER) {
                 return stack.getItem() instanceof MachineServerItem;
             }
-            return slot < FIRST_OUTPUT; // outputs take nothing from players
+            if (slot >= FIRST_INPUT && slot < FIRST_OUTPUT) {
+                return slot - FIRST_INPUT < layout.inputs();
+            }
+            if (slot >= FIRST_UPGRADE && slot < SLOTS) {
+                int i = slot - FIRST_UPGRADE;
+                return i < layout.upgrades().size() && type().flatMap(t -> MachineHandlers.get(t.handler())
+                        .map(h -> h.acceptsUpgrade(t, i, stack))).orElse(false);
+            }
+            return false; // outputs take nothing from players
         }
 
         @Override
