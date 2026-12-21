@@ -77,6 +77,11 @@ repositories {
         url = 'https://maven.rover656.dev/releases'
         content { includeGroup 'com.enderio' }
     }
+    // Curios (optional compat, Phase 20).
+    maven {
+        url = 'https://maven.theillusivec4.top/'
+        content { includeGroup 'top.theillusivec4.curios' }
+    }
     // CC: Tweaked (optional compat, DESIGN.md §12).
     maven {
         url = 'https://maven.squiddev.cc'
@@ -131,6 +136,13 @@ dependencies {
     // compiles against it; dev runs and GameTests load it unless -PwithoutCompat.
     if (withCompat) {
         runtimeOnly "maven.modrinth:guideme:${guideme_version}"
+    }
+
+    // Curios (Phase 20): compat/curios compiles against its API; dev runs and GameTests load the mod
+    // unless -PwithoutCompat.
+    compileOnly "top.theillusivec4.curios:curios-neoforge:${curios_version}:api"
+    if (withCompat) {
+        runtimeOnly "top.theillusivec4.curios:curios-neoforge:${curios_version}"
     }
 
     // The benchmark builds real Mekanism, AE2 and Refined Storage setups: full mods, benchmark only.
@@ -251,6 +263,7 @@ var generateModMetadata = tasks.register('generateModMetadata', ProcessResources
             cct_version_range      : cct_version_range,
             enderio_version_range  : enderio_version_range,
             guideme_version_range  : guideme_version_range,
+            curios_version_range   : curios_version_range,
     ]
     inputs.properties replaceProperties
     expand replaceProperties

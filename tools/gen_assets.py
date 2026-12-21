@@ -319,6 +319,12 @@ def wireless_item():
     return px
 
 
+def wireless_slot_icon():
+    """Empty Curios slot icon (Phase 20): the Wireless Terminal's outline in the grey of vanilla's empty-slot icons."""
+    shape = wireless_item()
+    return [[(55, 55, 55, 150) if p[3] else (0, 0, 0, 0) for p in row] for row in shape]
+
+
 def machine_server_item():
     px = item_canvas()
     for y in range(2, 14):
@@ -434,6 +440,7 @@ def main() -> int:
     write_png(item_tex / "machine_server.png", machine_server_item())
     write_png(item_tex / "access_card.png", card_item())
     write_png(item_tex / "wireless_terminal.png", wireless_item())
+    write_png(ASSETS / "textures" / "slot" / "wireless_terminal.png", wireless_slot_icon())  # Curios slot icon
     write_png(item_tex / "blank_pattern.png", pattern_item(False))
     write_png(item_tex / "encoded_pattern.png", pattern_item(True))
     for tier, color in MODULE_TIERS.items():
@@ -769,6 +776,10 @@ def main() -> int:
         # The GuideME guide (Phase 19): GuideME's own guide item shows these for rackmount:guide.
         "item.rackmount.guide": "Rackmount Guide",
         "item.rackmount.guide.tooltip": "Racks, servers, storage and autocrafting",
+        "curios.identifier.rackmount_wireless_terminal": "Wireless Terminal",
+        "key.categories.rackmount": "Rackmount",
+        "key.rackmount.open_wireless": "Open Wireless Terminal",
+        "message.rackmount.wireless.none": "No Wireless Terminal worn or carried",
         "upgrade.mekanism.speed": "Speed Upgrade",
         "upgrade.mekanism.energy": "Energy Upgrade",
         "upgrade.mekanism.chemical": "Chemical Upgrade",

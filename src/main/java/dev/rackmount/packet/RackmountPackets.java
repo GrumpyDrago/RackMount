@@ -16,7 +16,7 @@ import net.neoforged.neoforge.network.registration.PayloadRegistrar;
  */
 public final class RackmountPackets {
 
-    private static final String VERSION = "6";
+    private static final String VERSION = "7";
 
     private RackmountPackets() {
     }
@@ -45,6 +45,11 @@ public final class RackmountPackets {
             TerminalMenu menu = openTerminal(context.player(), payload.containerId());
             if (menu != null && menu.session() != null) {
                 menu.session().fillChemical(payload.key());
+            }
+        });
+        registrar.playToServer(OpenWirelessPayload.TYPE, OpenWirelessPayload.STREAM_CODEC, (payload, context) -> {
+            if (context.player() instanceof ServerPlayer player) {
+                dev.rackmount.content.item.WirelessTerminalItem.openFromKey(player);
             }
         });
         registerMachines(registrar);

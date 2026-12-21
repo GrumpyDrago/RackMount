@@ -1,0 +1,4 @@
+{
+  "entities": ["player"],
+  "slots": ["rackmount_wireless_terminal"]
+}

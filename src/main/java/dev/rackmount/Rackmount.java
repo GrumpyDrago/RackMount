@@ -55,6 +55,9 @@ public final class Rackmount {
         if (ModList.get().isLoaded("computercraft")) {
             dev.rackmount.compat.computercraft.ComputerCraftCompat.init(modBus); // only with CC: Tweaked (rule 7)
         }
+        if (ModList.get().isLoaded("curios")) {
+            dev.rackmount.compat.curios.CuriosCompat.init(modBus); // only class-loaded with Curios (rule 7)
+        }
         if (FMLEnvironment.dist == Dist.CLIENT) {
             RackmountClient.register(modBus);
         }

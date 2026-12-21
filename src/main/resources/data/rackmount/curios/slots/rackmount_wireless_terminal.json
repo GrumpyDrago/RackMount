@@ -1,0 +1,8 @@
+{
+  "size": 1,
+  "order": 900,
+  "icon": "rackmount:slot/wireless_terminal",
+  "add_cosmetic": false,
+  "render_toggle": false,
+  "validators": ["rackmount:wireless_terminal"]
+}

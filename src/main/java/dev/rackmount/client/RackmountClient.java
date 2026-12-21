@@ -25,6 +25,7 @@ public final class RackmountClient {
         modBus.addListener(RackmountClient::onBlockColors);
         modBus.addListener(RackmountClient::onItemColors);
         modBus.addListener(RackmountClient::onMenuScreens);
+        WirelessKey.register(modBus);
     }
 
     private static void onMenuScreens(RegisterMenuScreensEvent event) {

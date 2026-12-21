@@ -54,17 +54,17 @@ import net.neoforged.neoforge.network.payload.AdvancedOpenScreenPayload;
 @PrefixGameTestTemplate(false)
 public final class SecurityGameTests {
 
-    private static final BlockPos CONTROLLER = new BlockPos(1, 1, 1);
+    public static final BlockPos CONTROLLER = new BlockPos(1, 1, 1);
     private static final BlockPos SECURITY = new BlockPos(2, 1, 1);
     private static final BlockPos STORAGE = new BlockPos(3, 1, 1);
-    private static final BlockPos TERMINAL = new BlockPos(4, 1, 1);
+    public static final BlockPos TERMINAL = new BlockPos(4, 1, 1);
 
     private SecurityGameTests() {
     }
 
     // ---- helpers ---------------------------------------------------------------------------------
 
-    private static void build(GameTestHelper h, boolean secured) {
+    public static void build(GameTestHelper h, boolean secured) {
         h.setBlock(CONTROLLER, RackmountBlocks.CONTROLLER.get());
         h.setBlock(SECURITY, secured ? RackmountBlocks.SECURITY_RACK.get() : RackmountBlocks.LOAD_BANK_RACK.get());
         h.setBlock(STORAGE, RackmountBlocks.STORAGE_RACK.get());
@@ -78,11 +78,11 @@ public final class SecurityGameTests {
         return NetworkManager.get(h.getLevel());
     }
 
-    private static SecurityRackBlockEntity security(GameTestHelper h) {
+    public static SecurityRackBlockEntity security(GameTestHelper h) {
         return h.getBlockEntity(SECURITY);
     }
 
-    private static void ready(GameTestHelper h) {
+    public static void ready(GameTestHelper h) {
         h.assertTrue(manager(h).power(h.absolutePos(CONTROLLER)).map(p -> p.online()).orElse(false), "network not online yet");
         h.assertTrue(((StorageRackBlockEntity) h.getBlockEntity(STORAGE)).slotState(0) == ServerSlotState.MOUNTED,
                 "server not mounted");
@@ -90,7 +90,7 @@ public final class SecurityGameTests {
     }
 
     @SuppressWarnings("removal")
-    private static ServerPlayer player(GameTestHelper h) {
+    public static ServerPlayer player(GameTestHelper h) {
         ServerPlayer p = h.makeMockServerPlayerInLevel();
         BlockPos at = h.absolutePos(TERMINAL);
         p.moveTo(at.getX() + 0.5, at.getY() + 1, at.getZ() + 0.5);
@@ -100,14 +100,14 @@ public final class SecurityGameTests {
         return p;
     }
 
-    private static void remove(GameTestHelper h, ServerPlayer... players) {
+    public static void remove(GameTestHelper h, ServerPlayer... players) {
         for (ServerPlayer p : players) {
             p.closeContainer();
             h.getLevel().getServer().getPlayerList().remove(p);
         }
     }
 
-    private static CardHolder holder(ServerPlayer p) {
+    public static CardHolder holder(ServerPlayer p) {
         return new CardHolder(p.getUUID(), p.getGameProfile().getName());
     }
 
@@ -324,6 +324,48 @@ public final class SecurityGameTests {
                 .thenWaitUntil(() -> h.assertFalse(owner.containerMenu instanceof TerminalMenu, "still open out of range"))
                 .thenExecute(() -> {
                     h.assertFalse(WirelessTerminalItem.open(owner, wireless[0]), "opened out of range");
+                    remove(h, owner, stranger);
+                })
+                .thenSucceed();
+    }
+
+    /** A linked Wireless Terminal for the test network. */
+    public static ItemStack linkedTerminal(GameTestHelper h) {
+        ItemStack stack = new ItemStack(RackmountItems.WIRELESS_TERMINAL.get());
+        stack.set(RackmountDataComponents.WIRELESS_LINK.get(), GlobalPos.of(h.getLevel().dimension(), h.absolutePos(CONTROLLER)));
+        return stack;
+    }
+
+    /**
+     * Phase 20: the Open Wireless Terminal key opens a carried terminal without holding it (with or
+     * without Curios), prefers a linked one over an unlinked one, and says so when there is none;
+     * range and permissions are those of a right-click.
+     */
+    @GameTest(template = "empty", batch = "security8", timeoutTicks = 400)
+    public static void wirelessKeyOpensACarriedTerminal(GameTestHelper h) {
+        build(h, true);
+        BlockPos accessPoint = new BlockPos(4, 2, 1);
+        ServerPlayer owner = player(h);
+        ServerPlayer stranger = player(h);
+        h.startSequence()
+                .thenExecute(() -> {
+                    security(h).setOwner(holder(owner));
+                    h.setBlock(accessPoint, RackmountBlocks.ACCESS_POINT_RACK.get());
+                })
+                .thenWaitUntil(() -> ready(h))
+                .thenWaitUntil(() -> h.assertBlockProperty(accessPoint, RackStatus.PROPERTY, RackStatus.ONLINE))
+                .thenExecute(() -> {
+                    h.assertTrue(WirelessTerminalItem.find(owner).isEmpty(), "found a terminal in an empty inventory");
+                    h.assertFalse(WirelessTerminalItem.openFromKey(owner), "opened with no terminal");
+                    // An unlinked one in hand and a linked one deep in the inventory: the linked one opens.
+                    owner.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(RackmountItems.WIRELESS_TERMINAL.get()));
+                    owner.getInventory().setItem(20, linkedTerminal(h));
+                    h.assertTrue(WirelessTerminalItem.find(owner) == owner.getInventory().getItem(20), "did not pick the linked one");
+                    h.assertTrue(WirelessTerminalItem.openFromKey(owner), "the key did not open a carried terminal");
+                    h.assertTrue(owner.containerMenu instanceof TerminalMenu, "no Terminal screen");
+                    stranger.getInventory().setItem(3, linkedTerminal(h));
+                    h.assertFalse(WirelessTerminalItem.openFromKey(stranger), "a stranger opened it with the key");
+                    h.assertFalse(stranger.containerMenu instanceof TerminalMenu, "stranger got a Terminal screen");
                     remove(h, owner, stranger);
                 })
                 .thenSucceed();

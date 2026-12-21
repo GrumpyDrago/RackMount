@@ -17,6 +17,8 @@ Rackmount needs no other mod. When these are installed, it uses them:
 * **EnderIO:** SAG Mill, Alloy Smelter and Vat servers, with capacitors and grinding balls.
 * **CC: Tweaked:** Terminals and Machine Racks are peripherals (`rackmount_terminal`,
   `rackmount_machine_rack`): list storage, request crafts, read and set machine status.
+* **Curios:** a slot for a [Wireless Terminal](../security/wireless.md), opened with the Open
+  Wireless Terminal key.
 * **JEI / EMI:** transfer recipes into the Pattern Terminal.
 * **Jade:** network and rack status when you look at a block.
 * Other storage mods' pipes and cables work with Interface Adapters through the usual capabilities.

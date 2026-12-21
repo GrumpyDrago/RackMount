@@ -13,7 +13,7 @@ import net.neoforged.neoforge.network.registration.ChannelAttributes;
  * does not have throws. This allows the channels the tests' screens use, plus those other loaded
  * mods send to every player (Mekanism resets each client when any player logs out; Jade pings
  * each player that logs in; EnderIO sends its soul data with the datapack sync, which comes before
- * the login event, so the channels are added at whichever comes first).
+ * the login event, so the channels are added at whichever comes first; Curios too).
  */
 public final class MockPlayers {
 
@@ -24,7 +24,16 @@ public final class MockPlayers {
             // all players when travel anchors, capacitor banks or conduits change.
             eio("powered_spawner_soul"), eio("soul_engine_soul"), eio("farm_soul"), eio("solar_soul"),
             eio("sync_travel_data"), eio("add_travel_target"), eio("remove_travel_target"),
-            eio("sync_capacitor_bank"), eio("remove_capacitor_bank"), eio("conduit_list"), eio("conduit_extra_gui_data"));
+            eio("sync_capacitor_bank"), eio("remove_capacitor_bank"), eio("conduit_list"), eio("conduit_extra_gui_data"),
+            // Every clientbound Curios 9.6 payload: slot data goes out with the datapack sync, the rest
+            // as worn items change.
+            curios("sync_data"), curios("set_icons"), curios("sync_curios"), curios("sync_stack"), curios("grabbed_item"),
+            curios("sync_modifiers"), curios("sync_render"), curios("sync_active"), curios("break"),
+            curios("server_page"), curios("quick_move"));
+
+    private static ResourceLocation curios(String path) {
+        return ResourceLocation.fromNamespaceAndPath("curios", path);
+    }
 
     private static ResourceLocation eio(String path) {
         return ResourceLocation.fromNamespaceAndPath("enderio", path);
