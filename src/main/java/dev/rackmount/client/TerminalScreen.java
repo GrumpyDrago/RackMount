@@ -451,14 +451,14 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
                     g.drawString(font, craft, (x + 17) * 2 - font.width(craft), (y + 12) * 2, 0xFFFFFF80, true);
                     g.pose().popPose();
                 } else {
-                    g.renderItemDecorations(font, stack, x, y, Panels.compact(e.amount()));
+                    g.renderItemDecorations(font, stack, x, y, Panels.stock(e.amount()));
                 }
             } else if (e.fluid() != null) {
                 renderFluid(g, e.fluid(), x, y);
-                drawCount(g, Panels.compact(e.amount() / 1_000) + "B", x, y);
+                drawCount(g, Panels.stockBuckets(e.amount()), x, y);
             } else {
                 renderChemical(g, e.chemical(), x, y);
-                drawCount(g, Panels.compact(e.amount() / 1_000) + "B", x, y);
+                drawCount(g, Panels.stockBuckets(e.amount()), x, y);
             }
         }
         RackStatus status = menu.status();
@@ -642,18 +642,18 @@ public final class TerminalScreen extends AbstractContainerScreen<TerminalMenu> 
         List<Component> lines = new ArrayList<>();
         if (e.item() != null) {
             lines.addAll(Screen.getTooltipFromItem(minecraft, e.item().toStack(1)));
-            lines.add(Component.translatable("gui.rackmount.terminal.stored", String.format("%,d", e.amount()))
+            lines.add(Component.translatable("gui.rackmount.terminal.stored", Panels.full(e.amount()))
                     .withStyle(ChatFormatting.GRAY));
             if (e.craftable()) {
                 lines.add(Component.translatable("gui.rackmount.craft.hint").withStyle(ChatFormatting.YELLOW));
             }
         } else if (e.chemical() != null) {
             lines.add(ChemicalBridge.get().name(e.chemical()));
-            lines.add(Component.translatable("gui.rackmount.terminal.stored_mb", String.format("%,d", e.amount()))
+            lines.add(Component.translatable("gui.rackmount.terminal.stored_mb", Panels.full(e.amount()))
                     .withStyle(ChatFormatting.GRAY));
         } else {
             lines.add(e.fluid().name());
-            lines.add(Component.translatable("gui.rackmount.terminal.stored_mb", String.format("%,d", e.amount()))
+            lines.add(Component.translatable("gui.rackmount.terminal.stored_mb", Panels.full(e.amount()))
                     .withStyle(ChatFormatting.GRAY));
         }
         g.renderComponentTooltip(font, lines, mouseX, mouseY);

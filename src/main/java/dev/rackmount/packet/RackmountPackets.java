@@ -131,7 +131,7 @@ public final class RackmountPackets {
         });
         registrar.playToServer(InterfaceStockPayload.TYPE, InterfaceStockPayload.STREAM_CODEC, (payload, context) -> {
             if (context.player() instanceof ServerPlayer player
-                    && player.containerMenu instanceof dev.rackmount.content.menu.InterfaceRackMenu menu
+                    && player.containerMenu instanceof dev.rackmount.content.menu.InterfaceAdapterMenu menu
                     && menu.containerId == payload.containerId()) {
                 menu.edit(payload);
             }

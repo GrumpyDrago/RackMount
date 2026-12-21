@@ -1,7 +1,7 @@
 package dev.rackmount.compat.jei;
 
 import dev.rackmount.Rackmount;
-import dev.rackmount.client.InterfaceRackScreen;
+import dev.rackmount.client.InterfaceAdapterScreen;
 import dev.rackmount.client.RecipeTransfer;
 import dev.rackmount.client.TerminalScreen;
 import dev.rackmount.content.RackmountItems;
@@ -53,7 +53,7 @@ import org.jetbrains.annotations.Nullable;
  * <ul>
  *   <li>the "+" button of any recipe moves it into a Pattern Terminal's encoder (crafting or
  *       processing, the server type picked by recipe type or machine);</li>
- *   <li>ingredients drag onto encoder inputs and Interface Rack export filters;</li>
+ *   <li>ingredients drag onto encoder inputs and Interface Adapter export filters;</li>
  *   <li>R / U work on the Terminal's network grid;</li>
  *   <li>each Machine Server type is its own entry; Chemical Storage Servers are hidden without Mekanism.</li>
  * </ul>
@@ -101,7 +101,7 @@ public final class RackmountJeiPlugin implements IModPlugin {
             }
         });
         registration.addGhostIngredientHandler(TerminalScreen.class, new Ghosts<>());
-        registration.addGhostIngredientHandler(InterfaceRackScreen.class, new Ghosts<>());
+        registration.addGhostIngredientHandler(InterfaceAdapterScreen.class, new Ghosts<>());
     }
 
     private static Optional<? extends IClickableIngredient<?>> clickable(IClickableIngredientFactory builder,

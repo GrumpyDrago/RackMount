@@ -32,6 +32,14 @@ Server racks for storage, processing and autocrafting. Craft real machines into 
     ordering="AFTER"
     side="BOTH"
 
+# Optional: computers read and drive networks through peripherals (DESIGN.md §12).
+[[dependencies.${mod_id}]]
+    modId="computercraft"
+    type="optional"
+    versionRange="${cct_version_range}"
+    ordering="AFTER"
+    side="BOTH"
+
 # Recipe viewers and block tooltips (Phase 11): optional, built against the versions in gradle.properties.
 [[dependencies.${mod_id}]]
     modId="jei"

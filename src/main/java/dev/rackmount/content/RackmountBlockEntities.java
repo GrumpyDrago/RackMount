@@ -33,9 +33,11 @@ public final class RackmountBlockEntities {
             TYPES.register("machine_rack", () -> BlockEntityType.Builder.of(
                     dev.rackmount.content.blockentity.MachineRackBlockEntity::new, RackmountBlocks.MACHINE_RACK.get()).build(null));
 
-    public static final Supplier<BlockEntityType<dev.rackmount.content.blockentity.InterfaceRackBlockEntity>> INTERFACE_RACK =
-            TYPES.register("interface_rack", () -> BlockEntityType.Builder.of(
-                    dev.rackmount.content.blockentity.InterfaceRackBlockEntity::new, RackmountBlocks.INTERFACE_RACK.get()).build(null));
+    /** Cables carrying Interface Adapters (plain cables have no block entity). */
+    public static final Supplier<BlockEntityType<dev.rackmount.content.blockentity.CableBlockEntity>> CABLE =
+            TYPES.register("cable", () -> BlockEntityType.Builder.of(dev.rackmount.content.blockentity.CableBlockEntity::new,
+                    RackmountBlocks.cables().stream().map(d -> (net.minecraft.world.level.block.Block) d.get())
+                            .toArray(net.minecraft.world.level.block.Block[]::new)).build(null));
 
     public static final Supplier<BlockEntityType<dev.rackmount.content.blockentity.SecurityRackBlockEntity>> SECURITY_RACK =
             TYPES.register("security_rack", () -> BlockEntityType.Builder.of(

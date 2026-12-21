@@ -275,7 +275,9 @@ public final class NetworkStorage<K> {
             unit.commitOut(key, amount);
             Totals t = index.get(key);
             t.reservedOut -= amount;
-            t.stored -= amount;
+            if (!unit.isInfinite()) {
+                t.stored -= amount; // an infinite unit keeps what it shows
+            }
             removeIfEmpty(key, t);
         } else {
             unit.commitIn(key, amount);

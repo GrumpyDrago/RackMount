@@ -47,14 +47,19 @@ public final class RackmountConfig {
     public static final ModConfigSpec.IntValue FLUID_TYPE_LIMIT;
     public static final ModConfigSpec.LongValue[] CHEMICAL_STORAGE_BUCKETS = new ModConfigSpec.LongValue[4];
     public static final ModConfigSpec.LongValue[] CHEMICAL_STORAGE_IDLE = new ModConfigSpec.LongValue[4];
+    public static final ModConfigSpec.LongValue INFINITE_WATER_IDLE;
+    public static final ModConfigSpec.LongValue INFINITE_COBBLESTONE_IDLE;
     public static final ModConfigSpec.IntValue CHEMICAL_TYPE_LIMIT;
     public static final ModConfigSpec.IntValue MACHINE_CHEMICAL_TANK_MB;
     public static final ModConfigSpec.IntValue MACHINE_CHEMICAL_RETRY_TICKS;
+    public static final ModConfigSpec.IntValue MACHINE_FLUID_TANK_MB;
+    public static final ModConfigSpec.IntValue MACHINE_FLUID_OUTPUT_MB;
+    public static final ModConfigSpec.IntValue MACHINE_FLUID_RETRY_TICKS;
     public static final ModConfigSpec.IntValue INTERFACE_CHEMICAL_BUFFER_MB;
     public static final ModConfigSpec.IntValue TERMINAL_SYNC_TICKS;
 
     public static final ModConfigSpec.IntValue MACHINE_RACK_PORTS;
-    public static final ModConfigSpec.IntValue INTERFACE_RACK_PORTS;
+    public static final ModConfigSpec.IntValue INTERFACE_ADAPTER_PORTS;
     public static final ModConfigSpec.IntValue SECURITY_RACK_PORTS;
     public static final ModConfigSpec.LongValue SECURITY_RACK_IDLE;
     public static final ModConfigSpec.IntValue ACCESS_POINT_PORTS;
@@ -62,7 +67,7 @@ public final class RackmountConfig {
     public static final ModConfigSpec.IntValue ACCESS_POINT_RANGE;
     public static final ModConfigSpec.BooleanValue OPS_BYPASS_SECURITY;
     public static final ModConfigSpec.BooleanValue ALLOW_FAKE_PLAYER_BUILD;
-    public static final ModConfigSpec.LongValue INTERFACE_RACK_IDLE;
+    public static final ModConfigSpec.LongValue INTERFACE_ADAPTER_IDLE;
     public static final ModConfigSpec.IntValue INTERFACE_FLUID_BUFFER_MB;
     public static final ModConfigSpec.IntValue INTERFACE_EXPORT_TICKS;
     public static final ModConfigSpec.IntValue INTERFACE_IDLE_BACKOFF_TICKS;
@@ -164,9 +169,9 @@ public final class RackmountConfig {
         MACHINE_RACK_PORTS = b
                 .comment("Ports a Machine Rack uses.")
                 .defineInRange("machineRackPorts", 1, 0, 1_000);
-        INTERFACE_RACK_PORTS = b
-                .comment("Ports an Interface Rack uses.")
-                .defineInRange("interfaceRackPorts", 1, 0, 1_000);
+        INTERFACE_ADAPTER_PORTS = b
+                .comment("Ports each Interface Adapter uses.")
+                .defineInRange("interfaceAdapterPorts", 1, 0, 1_000);
         SECURITY_RACK_PORTS = b
                 .comment("Ports a Security Rack uses.")
                 .defineInRange("securityRackPorts", 0, 0, 1_000);
@@ -206,9 +211,9 @@ public final class RackmountConfig {
         MACHINE_RACK_IDLE = b
                 .comment("Idle draw of a Machine Rack whose server type sets none, or that has no (known) server.")
                 .defineInRange("machineRackIdle", 8L, 0L, 1_000_000L);
-        INTERFACE_RACK_IDLE = b
-                .comment("Draw of an Interface Rack.")
-                .defineInRange("interfaceRackIdle", 8L, 0L, 1_000_000L);
+        INTERFACE_ADAPTER_IDLE = b
+                .comment("Draw of each Interface Adapter.")
+                .defineInRange("interfaceAdapterIdle", 8L, 0L, 1_000_000L);
         SECURITY_RACK_IDLE = b
                 .comment("Draw of a Security Rack.")
                 .defineInRange("securityRackIdle", 8L, 0L, 1_000_000L);
@@ -241,6 +246,10 @@ public final class RackmountConfig {
             CHEMICAL_STORAGE_IDLE[i] = b.comment("Draw of a Chemical Storage Server T" + tier + " in a Storage Rack.")
                     .defineInRange("chemicalStorageIdleT" + tier, idle[i], 0L, 1_000_000L);
         }
+        INFINITE_WATER_IDLE = b.comment("Draw of an Infinite Water Storage Server in a Storage Rack.")
+                .defineInRange("infiniteWaterIdle", 8L, 0L, 1_000_000L);
+        INFINITE_COBBLESTONE_IDLE = b.comment("Draw of an Infinite Cobblestone Storage Server in a Storage Rack.")
+                .defineInRange("infiniteCobblestoneIdle", 8L, 0L, 1_000_000L);
         ITEM_TYPE_LIMIT = b
                 .comment("Different items one Item Storage Server holds.")
                 .defineInRange("itemTypeLimit", 63, 1, 100_000);
@@ -266,6 +275,18 @@ public final class RackmountConfig {
         MACHINE_CHEMICAL_RETRY_TICKS = b
                 .comment("Ticks before a Machine Rack asks the network again for a chemical it had none of.")
                 .defineInRange("chemicalRetryTicks", 100, 1, 12_000);
+        MACHINE_FLUID_TANK_MB = b
+                .comment("Fluid tank of a Machine Rack whose recipes take a fluid (mB).",
+                        "The network keeps it topped up; it must hold at least one operation's fluid.")
+                .defineInRange("fluidTankMb", 16_000, 1, 1_000_000);
+        MACHINE_FLUID_OUTPUT_MB = b
+                .comment("Fluid output tank of a Machine Rack whose recipes give a fluid (mB).",
+                        "It empties into the network's fluid storage; when it cannot take one more operation's",
+                        "fluid the rack waits (output full).")
+                .defineInRange("fluidOutputMb", 16_000, 1, 1_000_000);
+        MACHINE_FLUID_RETRY_TICKS = b
+                .comment("Ticks before a Machine Rack asks the network again for a fluid it had none of.")
+                .defineInRange("fluidRetryTicks", 100, 1, 12_000);
         SLEEP_AFTER_TICKS = b
                 .comment("A Machine Rack on Auto Sleep that could not run this long goes to sleep.")
                 .defineInRange("sleepAfterTicks", 600, 0, 1_000_000);
@@ -356,15 +377,15 @@ public final class RackmountConfig {
                 .defineInRange("accessPointRange", 64, 1, 100_000);
         b.pop();
 
-        b.comment("Interface Racks (DESIGN.md section 14.3)").push("interfaces");
+        b.comment("Interface Adapters (DESIGN.md section 14.3)").push("interfaces");
         INTERFACE_FLUID_BUFFER_MB = b
-                .comment("Fluid an Interface Rack's import buffer takes before refusing more (mB).")
+                .comment("Fluid an Interface Adapter's import buffer takes before refusing more (mB).")
                 .defineInRange("fluidBufferMb", 16_000, 1, 1_000_000);
         INTERFACE_CHEMICAL_BUFFER_MB = b
-                .comment("Chemical an Interface Rack's import buffer takes before refusing more (mB, Mekanism).")
+                .comment("Chemical an Interface Adapter's import buffer takes before refusing more (mB, Mekanism).")
                 .defineInRange("chemicalBufferMb", 16_000, 1, 1_000_000);
         INTERFACE_EXPORT_TICKS = b
-                .comment("Ticks between exports while an Interface Rack is moving things.")
+                .comment("Ticks between exports while an Interface Adapter is moving things.")
                 .defineInRange("exportTicks", 10, 1, 1_200);
         INTERFACE_IDLE_BACKOFF_TICKS = b
                 .comment("Longest wait between exports: the wait doubles up to this while nothing moves.")

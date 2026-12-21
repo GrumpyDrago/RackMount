@@ -1,7 +1,7 @@
 package dev.rackmount.client;
 
-import dev.rackmount.content.blockentity.InterfaceRackBlockEntity.Stock;
-import dev.rackmount.content.menu.InterfaceRackMenu;
+import dev.rackmount.content.blockentity.InterfaceAdapter.Stock;
+import dev.rackmount.content.menu.InterfaceAdapterMenu;
 import dev.rackmount.packet.InterfaceStockPayload;
 import dev.rackmount.storage.ChemicalBridge;
 import net.minecraft.client.gui.GuiGraphics;
@@ -17,11 +17,11 @@ import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 /**
- * The Interface Rack screen: import buffer and buffered fluid on top, 9 export slots below. Click
+ * The Interface Adapter screen: import buffer and buffered fluid on top, 9 export slots below. Click
  * an export slot with an item to set its filter (right-click a slot with a filter to select it);
  * the row under the slots edits the selected slot: Keep/Push all, Item/Fluid, amount.
  */
-public final class InterfaceRackScreen extends AbstractContainerScreen<InterfaceRackMenu> {
+public final class InterfaceAdapterScreen extends AbstractContainerScreen<InterfaceAdapterMenu> {
 
     private int selected = -1;
     private Button modeButton;
@@ -30,7 +30,7 @@ public final class InterfaceRackScreen extends AbstractContainerScreen<Interface
     /** Last values shown, to notice changes from the server. */
     private int shownAmount = -1;
 
-    public InterfaceRackScreen(InterfaceRackMenu menu, Inventory inventory, Component title) {
+    public InterfaceAdapterScreen(InterfaceAdapterMenu menu, Inventory inventory, Component title) {
         super(menu, inventory, title);
         imageWidth = 176;
         imageHeight = 206;
@@ -40,7 +40,7 @@ public final class InterfaceRackScreen extends AbstractContainerScreen<Interface
     @Override
     protected void init() {
         super.init();
-        int y = topPos + InterfaceRackMenu.STOCK_Y + 21;
+        int y = topPos + InterfaceAdapterMenu.STOCK_Y + 21;
         modeButton = addRenderableWidget(Button.builder(Component.empty(), b -> send(menu.amount(selected),
                         !menu.pushAll(selected), menu.fluid(selected)))
                 .bounds(leftPos + 7, y, 56, 14)
@@ -68,8 +68,8 @@ public final class InterfaceRackScreen extends AbstractContainerScreen<Interface
 
     @Override
     protected void slotClicked(Slot slot, int slotId, int button, net.minecraft.world.inventory.ClickType type) {
-        if (slot != null && slotId >= InterfaceRackMenu.FIRST_STOCK && slotId < InterfaceRackMenu.FIRST_STOCK + InterfaceRackMenu.STOCK) {
-            int stock = slotId - InterfaceRackMenu.FIRST_STOCK;
+        if (slot != null && slotId >= InterfaceAdapterMenu.FIRST_STOCK && slotId < InterfaceAdapterMenu.FIRST_STOCK + InterfaceAdapterMenu.STOCK) {
+            int stock = slotId - InterfaceAdapterMenu.FIRST_STOCK;
             if (button == 1 && menu.getCarried().isEmpty()) {
                 selected = menu.filter(stock).isEmpty() ? -1 : stock; // right-click: select only
                 shownAmount = -1;
@@ -122,12 +122,12 @@ public final class InterfaceRackScreen extends AbstractContainerScreen<Interface
     @Override
     protected void renderBg(GuiGraphics g, float partialTick, int mouseX, int mouseY) {
         Panels.panel(g, leftPos, topPos, imageWidth, imageHeight);
-        for (int i = 0; i < InterfaceRackMenu.BUFFER + InterfaceRackMenu.STOCK; i++) {
+        for (int i = 0; i < InterfaceAdapterMenu.BUFFER + InterfaceAdapterMenu.STOCK; i++) {
             Slot slot = menu.slots.get(i);
             Panels.slot(g, leftPos + slot.x - 1, topPos + slot.y - 1);
         }
         if (selected >= 0) {
-            Slot s = menu.slots.get(InterfaceRackMenu.FIRST_STOCK + selected);
+            Slot s = menu.slots.get(InterfaceAdapterMenu.FIRST_STOCK + selected);
             int x = leftPos + s.x - 1;
             int y = topPos + s.y - 1;
             g.renderOutline(x - 1, y - 1, 20, 20, 0xFFFFD040);
@@ -148,12 +148,12 @@ public final class InterfaceRackScreen extends AbstractContainerScreen<Interface
         if (buffered != null) {
             g.drawString(font, buffered, imageWidth - 8 - font.width(buffered), 18, Panels.TEXT, false);
         }
-        g.drawString(font, Component.translatable("gui.rackmount.interface.export"), 8, InterfaceRackMenu.STOCK_Y - 10,
+        g.drawString(font, Component.translatable("gui.rackmount.interface.export"), 8, InterfaceAdapterMenu.STOCK_Y - 10,
                 Panels.TEXT, false);
         // Amount (or "all") under each filter.
         g.pose().pushPose();
         g.pose().translate(0, 0, 300);
-        for (int i = 0; i < InterfaceRackMenu.STOCK; i++) {
+        for (int i = 0; i < InterfaceAdapterMenu.STOCK; i++) {
             if (menu.filter(i).isEmpty()) {
                 continue;
             }
@@ -163,7 +163,7 @@ public final class InterfaceRackScreen extends AbstractContainerScreen<Interface
             g.pose().pushPose();
             g.pose().scale(scale, scale, 1);
             g.drawString(font, text, (int) ((x - font.width(text) * scale) / scale),
-                    (int) ((InterfaceRackMenu.STOCK_Y + 12) / scale), menu.fluid(i) ? 0xFF55AAFF : 0xFFFFFFFF, true);
+                    (int) ((InterfaceAdapterMenu.STOCK_Y + 12) / scale), menu.fluid(i) ? 0xFF55AAFF : 0xFFFFFFFF, true);
             g.pose().popPose();
         }
         g.pose().popPose();

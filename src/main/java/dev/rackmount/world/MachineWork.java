@@ -13,6 +13,7 @@ import dev.rackmount.data.ServerTypes;
 import dev.rackmount.processing.MachineHandler;
 import dev.rackmount.processing.MachineHandlers;
 import dev.rackmount.storage.ChemicalKey;
+import dev.rackmount.storage.FluidKey;
 import dev.rackmount.storage.ItemKey;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -50,6 +51,11 @@ import net.minecraft.world.item.ItemStack;
  * <p>Chemicals (DESIGN.md §12): a rack whose handler uses chemicals has a tank. The network keeps it
  * topped up with the chemical the current recipe takes (and takes back a different one); an
  * operation takes its chemical from the tank in the same all-or-nothing step as its items.
+ *
+ * <p>Fluids (DESIGN.md §7.3) work the same way: a rack whose handler uses fluids has a fluid tank the
+ * network keeps topped up. A recipe's fluid output goes into the rack's fluid output tank in the
+ * same all-or-nothing step (no room: the operation does not run), and from there into the network's
+ * fluid storage.
  */
 final class MachineWork {
 
@@ -70,6 +76,14 @@ final class MachineWork {
         boolean tankBusy;
         /** Chemicals the network had none of, with the game time to ask again. */
         final Map<ChemicalKey, Long> missing = new HashMap<>();
+        /** A fluid tank refill or return is in transit. */
+        boolean fluidBusy;
+        /** The fluid output tank is being emptied into the network. */
+        boolean fluidOutBusy;
+        /** Game time to try emptying the fluid output tank again (storage was full), or -1. */
+        long flushRetry = -1;
+        /** Fluids the network had none of, with the game time to ask again. */
+        final Map<FluidKey, Long> missingFluids = new HashMap<>();
         /** The rack's block entity, kept until it is removed (saves a world lookup per use; DESIGN.md §16.6). */
         MachineRackBlockEntity be;
     }
@@ -144,8 +158,14 @@ final class MachineWork {
         if (now - lastStatus >= RackmountConfig.MACHINE_STATUS_TICKS.get()) {
             lastStatus = now;
             racks.forEach((pos, e) -> {
-                if (e.missing.values().removeIf(retry -> retry <= now)) {
-                    dirty.add(pos); // ask the network for the chemical again
+                boolean again = e.missing.values().removeIf(retry -> retry <= now);
+                again |= e.missingFluids.values().removeIf(retry -> retry <= now);
+                if (e.flushRetry >= 0 && e.flushRetry <= now) {
+                    e.flushRetry = -1;
+                    again = true;
+                }
+                if (again) {
+                    dirty.add(pos); // ask the network for the chemical or fluid again
                 }
             });
         }
@@ -261,20 +281,24 @@ final class MachineWork {
             MachineHandler.Chemicals chemicals = handler.usesChemicals()
                     ? new MachineHandler.Chemicals(rack.tankKey().orElse(null), e.missing.keySet())
                     : MachineHandler.Chemicals.NONE;
+            MachineHandler.Fluids fluids = handler.usesFluids()
+                    ? new MachineHandler.Fluids(rack.fluidKey().orElse(null), e.missingFluids.keySet())
+                    : MachineHandler.Fluids.NONE;
             boolean anyInput = false;
             List<List<ItemStack>> arrangements = arrangements(level, pos, rack);
             for (List<ItemStack> inputs : arrangements) {
                 anyInput |= inputs.stream().anyMatch(s -> !s.isEmpty());
-                op = handler.resolve(type, inputs, rack.selected(), level, chemicals).orElse(null);
+                op = handler.resolve(type, inputs, rack.selected(), level, chemicals, fluids).orElse(null);
                 if (op != null) {
                     break;
                 }
             }
-            if (op == null && !chemicals.missing().isEmpty()) {
-                // Only recipes whose chemical the network lacks: show that one and wait for it.
+            if (op == null && (!chemicals.missing().isEmpty() || !fluids.missing().isEmpty())) {
+                // Only recipes whose chemical or fluid the network lacks: show that one and wait for it.
                 MachineHandler.Chemicals any = new MachineHandler.Chemicals(chemicals.inTank(), Set.of());
+                MachineHandler.Fluids anyFluid = new MachineHandler.Fluids(fluids.inTank(), Set.of());
                 for (List<ItemStack> inputs : arrangements) {
-                    op = handler.resolve(type, inputs, rack.selected(), level, any).orElse(null);
+                    op = handler.resolve(type, inputs, rack.selected(), level, any, anyFluid).orElse(null);
                     if (op != null) {
                         break;
                     }
@@ -286,11 +310,24 @@ final class MachineWork {
                 if (op.chemical() != null) {
                     tendTank(level, service, pos, e, rack, op.chemical());
                 }
+                if (op.fluid() != null) {
+                    tendFluid(level, service, pos, e, rack, op.fluid());
+                }
+                flushFluidOut(level, service, pos, e, rack);
                 maxOps = possibleOps(level, pos, op);
                 e.reason = maxOps > 0 ? MachineStatus.IDLE
                         : op.chemical() != null && !holds(rack, op.chemical(), 1) ? MachineStatus.NO_CHEMICAL
+                        : op.fluid() != null && fluidOf(rack, op.fluid().key()) < op.fluid().amount() ? MachineStatus.NO_FLUID
                         : MachineStatus.OUTPUT_FULL;
             }
+        }
+        boolean wantsFluid = rack.type().flatMap(t -> MachineHandlers.get(t.handler()))
+                .map(MachineHandler::usesFluids).orElse(false);
+        if (!wantsFluid && rack.fluidAmount() > 0) {
+            returnFluid(level, service, pos, e, rack); // server removed or changed: the fluid goes home
+        }
+        if (op == null) {
+            flushFluidOut(level, service, pos, e, rack); // what is left in the output tank still goes home
         }
         boolean wantsTank = rack.type().flatMap(t -> MachineHandlers.get(t.handler()))
                 .map(MachineHandler::usesChemicals).orElse(false);
@@ -329,6 +366,22 @@ final class MachineWork {
             maxOps = (int) Math.min(maxOps, tankOf(rack, need.key()) / need.amount());
             if (maxOps == 0) {
                 e.reason = MachineStatus.NO_CHEMICAL;
+            }
+        }
+        MachineHandler.FluidAmount fluid = lend.op().fluid();
+        if (fluid != null && maxOps > 0) {
+            tendFluid(level, service, pos, e, rack, fluid);
+            maxOps = (int) Math.min(maxOps, fluidOf(rack, fluid.key()) / fluid.amount());
+            if (maxOps == 0) {
+                e.reason = MachineStatus.NO_FLUID;
+            }
+        }
+        flushFluidOut(level, service, pos, e, rack);
+        MachineHandler.FluidAmount out = lend.op().fluidOutput();
+        if (out != null && maxOps > 0) {
+            maxOps = (int) Math.min(maxOps, fluidOutRoom(rack, out) / out.amount());
+            if (maxOps == 0) {
+                e.reason = MachineStatus.OUTPUT_FULL;
             }
         }
         e.version++;
@@ -508,6 +561,181 @@ final class MachineWork {
         return covered;
     }
 
+    // ---- fluid tanks (DESIGN.md §7.3) -------------------------------------------------------------------
+
+    /** How much of {@code key} the rack's fluid tank holds (0 if it holds another fluid). */
+    private static long fluidOf(MachineRackBlockEntity rack, FluidKey key) {
+        return rack.fluidKey().filter(key::equals).map(k -> rack.fluidAmount()).orElse(0L);
+    }
+
+    /** Capacity of the fluid output tank for {@code out}: the config, but always at least one operation. */
+    private static long fluidOutCapacity(MachineHandler.FluidAmount out) {
+        return Math.max(RackmountConfig.MACHINE_FLUID_OUTPUT_MB.get(), out.amount());
+    }
+
+    /** Room for {@code out} in the rack's fluid output tank (0 while it holds another fluid). */
+    private static long fluidOutRoom(MachineRackBlockEntity rack, MachineHandler.FluidAmount out) {
+        Optional<FluidKey> held = rack.fluidOutKey();
+        if (held.isPresent() && !held.get().equals(out.key())) {
+            return 0;
+        }
+        return Math.max(0, fluidOutCapacity(out) - rack.fluidOutAmount());
+    }
+
+    /** As {@link #tendTank}, for the fluid tank. */
+    private void tendFluid(ServerLevel level, RuntimeService service, BlockPos pos, Entry e, MachineRackBlockEntity rack,
+                           MachineHandler.FluidAmount need) {
+        if (e.fluidBusy) {
+            return;
+        }
+        Optional<FluidKey> held = rack.fluidKey();
+        if (held.isPresent() && !held.get().equals(need.key())) {
+            returnFluid(level, service, pos, e, rack);
+            return;
+        }
+        long target = Math.max(RackmountConfig.MACHINE_FLUID_TANK_MB.get(), need.amount());
+        long have = rack.fluidAmount();
+        if ((have >= need.amount() && have >= target / 2) || e.missingFluids.containsKey(need.key())) {
+            return;
+        }
+        FluidKey key = need.key();
+        long want = target - have;
+        e.fluidBusy = true;
+        service.transfer(running.host,
+                n -> n.accessibleFluids().map(st -> StorageOps.extractUpTo(st, key, want)).orElse(0L),
+                got -> {
+                    e.fluidBusy = false;
+                    if (got == 0) {
+                        e.missingFluids.put(key, level.getGameTime() + RackmountConfig.MACHINE_FLUID_RETRY_TICKS.get());
+                    }
+                    intoFluid(level, service, pos, key, got, false);
+                    dirty.add(pos);
+                },
+                () -> e.fluidBusy = false); // nothing was taken out
+    }
+
+    /** Empties the fluid tank into the network; what it does not take goes back into the tank. */
+    private void returnFluid(ServerLevel level, RuntimeService service, BlockPos pos, Entry e, MachineRackBlockEntity rack) {
+        Optional<FluidKey> held = rack.fluidKey();
+        if (e.fluidBusy || held.isEmpty()) {
+            return;
+        }
+        FluidKey key = held.get();
+        long amount = rack.fluidAmount();
+        rack.setFluid(null, 0);
+        e.fluidBusy = true;
+        service.transfer(running.host,
+                n -> n.accessibleFluids().map(st -> StorageOps.insertUpTo(st, key, amount)).orElse(0L),
+                stored -> {
+                    e.fluidBusy = false;
+                    intoFluid(level, service, pos, key, amount - stored, false);
+                    if (stored > 0) {
+                        dirty.add(pos);
+                    }
+                },
+                () -> {
+                    e.fluidBusy = false;
+                    intoFluid(level, service, pos, key, amount, false);
+                });
+    }
+
+    /**
+     * Empties the fluid output tank into the network's fluid storage. What storage does not take goes
+     * back into the tank, and the rack tries again after {@code fluidRetryTicks}.
+     */
+    private void flushFluidOut(ServerLevel level, RuntimeService service, BlockPos pos, Entry e, MachineRackBlockEntity rack) {
+        Optional<FluidKey> held = rack.fluidOutKey();
+        if (e.fluidOutBusy || held.isEmpty() || e.flushRetry >= 0) {
+            return;
+        }
+        FluidKey key = held.get();
+        long amount = rack.fluidOutAmount();
+        rack.setFluidOut(null, 0);
+        e.fluidOutBusy = true;
+        service.transfer(running.host,
+                n -> n.accessibleFluids().map(st -> StorageOps.insertUpTo(st, key, amount)).orElse(0L),
+                stored -> {
+                    e.fluidOutBusy = false;
+                    intoFluid(level, service, pos, key, amount - stored, true);
+                    if (stored < amount) {
+                        e.flushRetry = level.getGameTime() + RackmountConfig.MACHINE_FLUID_RETRY_TICKS.get();
+                    }
+                    if (stored > 0) {
+                        dirty.add(pos); // room again: the rack may run
+                    }
+                },
+                () -> {
+                    e.fluidOutBusy = false;
+                    intoFluid(level, service, pos, key, amount, true);
+                });
+    }
+
+    /**
+     * Fluid that arrived for (or came back to) the rack at {@code pos}: into its fluid tank (or output
+     * tank), or, if the rack is gone or that tank now holds another fluid, to the network (logged if
+     * even that fails).
+     */
+    private void intoFluid(ServerLevel level, RuntimeService service, BlockPos pos, FluidKey key, long amount, boolean out) {
+        if (amount <= 0) {
+            return;
+        }
+        Optional<MachineRackBlockEntity> rack = level.isLoaded(pos) ? rack(level, pos) : Optional.empty();
+        if (rack.isPresent()) {
+            MachineRackBlockEntity r = rack.get();
+            if (out && r.fluidOutKey().map(key::equals).orElse(true)) {
+                r.setFluidOut(key, r.fluidOutAmount() + amount); // may pass capacity: the rack then waits
+                return;
+            }
+            if (!out && r.fluidKey().map(key::equals).orElse(true)) {
+                r.setFluid(key, r.fluidAmount() + amount);
+                return;
+            }
+        }
+        service.transfer(running.host,
+                n -> n.accessibleFluids().map(st -> StorageOps.insertUpTo(st, key, amount)).orElse(0L),
+                stored -> {
+                    if (stored < amount) {
+                        org.slf4j.LoggerFactory.getLogger(MachineWork.class).warn(
+                                "Machine Rack at {} has no room for it and storage is full: lost {} mB of {}", pos, amount - stored, key);
+                    }
+                },
+                () -> org.slf4j.LoggerFactory.getLogger(MachineWork.class).warn(
+                        "Machine Rack at {} has no room for it and the network stopped: lost {} mB of {}", pos, amount, key));
+    }
+
+    /**
+     * A lent rack finished {@code ops}: takes their fluid from its tank and puts their fluid output in
+     * its output tank; returns how many it covered.
+     */
+    private static int takeLentFluid(ServerLevel level, BlockPos pos, MachineHandler.Operation op, int ops) {
+        MachineHandler.FluidAmount need = op.fluid();
+        MachineHandler.FluidAmount out = op.fluidOutput();
+        if (need == null && out == null) {
+            return ops;
+        }
+        Optional<MachineRackBlockEntity> found = lookup(level, pos);
+        if (found.isEmpty()) {
+            return 0;
+        }
+        MachineRackBlockEntity rack = found.get();
+        int covered = ops;
+        if (need != null) {
+            covered = (int) Math.min(covered, fluidOf(rack, need.key()) / need.amount());
+        }
+        if (out != null) {
+            covered = (int) Math.min(covered, fluidOutRoom(rack, out) / out.amount());
+        }
+        if (covered > 0) {
+            if (need != null) {
+                rack.setFluid(need.key(), fluidOf(rack, need.key()) - covered * need.amount());
+            }
+            if (out != null) {
+                rack.setFluidOut(out.key(), rack.fluidOutAmount() + covered * out.amount());
+            }
+        }
+        return covered;
+    }
+
     private static long activeDraw(MachineRackBlockEntity rack) {
         return rack.type().map(t -> Math.round(t.energyPerTick() * RackmountConfig.ENERGY_MULTIPLIER.get())).orElse(0L);
     }
@@ -543,7 +771,8 @@ final class MachineWork {
         Entry e = racks.get(c.rack());
         if (e != null && e.lend != null) {
             if (c.version() >= e.lendFrom && e.lend.op().token() == c.token()) {
-                int ops = takeLentChemical(level, c.rack(), e.lend.op(), c.ops());
+                int ops = takeLentFluid(level, c.rack(), e.lend.op(), c.ops());
+                ops = takeLentChemical(level, c.rack(), e.lend.op(), ops);
                 if (ops > 0 && running.crafting.finished(level, e.lend, ops) == 0) {
                     e.lend = null;
                     e.op = null;
@@ -580,6 +809,10 @@ final class MachineWork {
         private final Map<BlockPos, List<ItemStack>> outputs = new HashMap<>();
         /** What is left in the tanks used so far, by rack. */
         private final Map<BlockPos, Long> tanks = new HashMap<>();
+        /** What is left in the fluid tanks used so far, by rack. */
+        private final Map<BlockPos, Long> fluids = new HashMap<>();
+        /** What the fluid output tanks hold so far, by rack. */
+        private final Map<BlockPos, MachineHandler.FluidAmount> fluidOuts = new HashMap<>();
         private final Set<BlockPos> touched = new LinkedHashSet<>();
 
         Workspace(ServerLevel level) {
@@ -607,9 +840,14 @@ final class MachineWork {
             return s;
         }
 
-        private void restore(Map<BlockPos, List<ItemStack>[]> s, Set<BlockPos> touchedBefore, Map<BlockPos, Long> tanksBefore) {
+        private void restore(Map<BlockPos, List<ItemStack>[]> s, Set<BlockPos> touchedBefore, Map<BlockPos, Long> tanksBefore,
+                             Map<BlockPos, Long> fluidsBefore, Map<BlockPos, MachineHandler.FluidAmount> outsBefore) {
             tanks.clear();
             tanks.putAll(tanksBefore);
+            fluids.clear();
+            fluids.putAll(fluidsBefore);
+            fluidOuts.clear();
+            fluidOuts.putAll(outsBefore);
             inputs.clear();
             outputs.clear();
             s.forEach((p, pair) -> {
@@ -631,18 +869,28 @@ final class MachineWork {
             Map<BlockPos, List<ItemStack>[]> before = save();
             Set<BlockPos> touchedBefore = new HashSet<>(touched);
             Map<BlockPos, Long> tanksBefore = new HashMap<>(tanks);
+            Map<BlockPos, Long> fluidsBefore = new HashMap<>(fluids);
+            Map<BlockPos, MachineHandler.FluidAmount> outsBefore = new HashMap<>(fluidOuts);
             Optional<MachineGroup<BlockPos, ItemKey>> g = group(pos);
             boolean parallel = g.map(x -> x.mode() == MachineGroup.Mode.PARALLEL).orElse(false);
             boolean chain = g.map(x -> x.mode() == MachineGroup.Mode.CHAIN).orElse(false);
             List<BlockPos> peers = parallel ? peers(pos, g.get()) : List.of(pos);
             for (MachineHandler.Need need : op.needs()) {
                 if (!take(peers, need)) {
-                    restore(before, touchedBefore, tanksBefore);
+                    restore(before, touchedBefore, tanksBefore, fluidsBefore, outsBefore);
                     return false;
                 }
             }
             if (op.chemical() != null && !takeChemical(pos, op.chemical())) {
-                restore(before, touchedBefore, tanksBefore);
+                restore(before, touchedBefore, tanksBefore, fluidsBefore, outsBefore);
+                return false;
+            }
+            if (op.fluid() != null && !takeFluid(pos, op.fluid())) {
+                restore(before, touchedBefore, tanksBefore, fluidsBefore, outsBefore);
+                return false;
+            }
+            if (op.fluidOutput() != null && !putFluid(pos, op.fluidOutput())) {
+                restore(before, touchedBefore, tanksBefore, fluidsBefore, outsBefore);
                 return false;
             }
             List<ItemStack> outs = new ArrayList<>(op.outputs());
@@ -659,7 +907,7 @@ final class MachineWork {
                 boolean placed = (chain && route(pos, g.get(), output.copy(), commitRouting))
                         || placeInOutputs(peers, output.copy());
                 if (!placed) {
-                    restore(before, touchedBefore, tanksBefore);
+                    restore(before, touchedBefore, tanksBefore, fluidsBefore, outsBefore);
                     return false;
                 }
             }
@@ -673,6 +921,43 @@ final class MachineWork {
                 return false;
             }
             tanks.put(pos, have - need.amount());
+            touched.add(pos);
+            return true;
+        }
+
+        /** Takes one operation's fluid from the fluid tank of the rack at {@code pos}. */
+        private boolean takeFluid(BlockPos pos, MachineHandler.FluidAmount need) {
+            long have = fluids.computeIfAbsent(pos, p -> rack(level, p).map(r -> fluidOf(r, need.key())).orElse(0L));
+            if (have < need.amount()) {
+                return false;
+            }
+            fluids.put(pos, have - need.amount());
+            touched.add(pos);
+            return true;
+        }
+
+        /** Puts one operation's fluid output into the output tank of the rack at {@code pos}, if it fits. */
+        private boolean putFluid(BlockPos pos, MachineHandler.FluidAmount out) {
+            MachineHandler.FluidAmount held = fluidOuts.get(pos);
+            if (held == null) {
+                Optional<MachineRackBlockEntity> r = rack(level, pos);
+                if (r.isEmpty()) {
+                    return false;
+                }
+                if (r.get().fluidOutKey().isPresent() && !r.get().fluidOutKey().get().equals(out.key())) {
+                    return false;
+                }
+                long now = r.get().fluidOutAmount();
+                if (now + out.amount() > fluidOutCapacity(out)) {
+                    return false;
+                }
+                fluidOuts.put(pos, new MachineHandler.FluidAmount(out.key(), now + out.amount()));
+            } else {
+                if (!held.key().equals(out.key()) || held.amount() + out.amount() > fluidOutCapacity(out)) {
+                    return false;
+                }
+                fluidOuts.put(pos, new MachineHandler.FluidAmount(out.key(), held.amount() + out.amount()));
+            }
             touched.add(pos);
             return true;
         }
@@ -758,6 +1043,12 @@ final class MachineWork {
                             outputs.containsKey(p) ? outputs.get(p) : r.outputs());
                     if (tanks.containsKey(p)) {
                         r.setTank(r.tankKey().orElse(null), tanks.get(p));
+                    }
+                    if (fluids.containsKey(p)) {
+                        r.setFluid(r.fluidKey().orElse(null), fluids.get(p));
+                    }
+                    if (fluidOuts.containsKey(p)) {
+                        r.setFluidOut(fluidOuts.get(p).key(), fluidOuts.get(p).amount());
                     }
                 });
             }

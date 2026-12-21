@@ -29,10 +29,13 @@ BATTERY_COLORS = {1: (200, 60, 60), 2: (230, 180, 50), 3: (80, 200, 230)}
 TIER_COLORS = {1: (150, 150, 155), 2: (230, 180, 50), 3: (80, 200, 230), 4: (180, 90, 220)}
 STORAGE_KINDS = {"item": (70, 130, 220), "fluid": (60, 190, 200), "chemical": (190, 200, 70)}
 STORAGE_SERVERS = [f"{kind}_storage_server_t{tier}" for kind in STORAGE_KINDS for tier in TIER_COLORS]
+# Infinite Storage Servers (DESIGN.md §8.2): what they supply shows in the window, a purple stripe below.
+INFINITE_SERVERS = {"infinite_water_storage_server": (50, 90, 220), "infinite_cobblestone_storage_server": (125, 125, 125)}
+INFINITE_STRIPE = (170, 80, 220)
 STATUS_RACKS = ["load_bank_rack", "storage_rack", "terminal", "machine_rack", "security_rack", "access_point_rack",
                 "pattern_rack", "compute_rack", "pattern_terminal"]
 ALL_BLOCKS = ["controller", "switch_rack", "ups_rack", "load_bank_rack", "storage_rack", "terminal", "machine_rack",
-              "interface_rack", "security_rack", "access_point_rack", "pattern_rack", "compute_rack", "pattern_terminal"]
+              "security_rack", "access_point_rack", "pattern_rack", "compute_rack", "pattern_terminal"]
 MODULE_TIERS = {1: (180, 180, 190), 2: (230, 190, 60), 3: (90, 220, 230)}
 DIRECTIONS = {  # blockstate property -> rotation of the north-facing arm model
     "north": {}, "east": {"y": 90}, "south": {"y": 180}, "west": {"y": 270},
@@ -235,21 +238,17 @@ def machine_rack_front(light):
     return px
 
 
-def interface_rack_side(light):
+def interface_adapter_side():
+    """Edges and back of the adapter plate: plain casing with a teal stripe."""
     px = casing()
-    for y in range(3, 12):
-        for x in range(3, 13):
-            px[y][x] = (26, 28, 32)
-    for y in range(5, 10, 2):
-        for x in range(5, 11):
-            px[y][x] = (60, 180, 170)
-    for x in range(11, 14):
-        px[13][x] = light
+    for x in range(16):
+        px[7][x] = (60, 180, 170)
+        px[8][x] = (60, 180, 170)
     return px
 
 
-def interface_rack_front():
-    """The faced side: a port the exports come out of."""
+def interface_adapter_front():
+    """The side against the faced block: a port the exports come out of."""
     px = casing()
     for y in range(2, 14):
         for x in range(2, 14):
@@ -420,13 +419,13 @@ def main() -> int:
         write_png(tex / f"storage_rack_{status}.png", storage_rack_front(light))
         write_png(tex / f"terminal_{status}.png", terminal_front(light))
         write_png(tex / f"machine_rack_{status}.png", machine_rack_front(light))
-        write_png(tex / f"interface_rack_{status}.png", interface_rack_side(light))
         write_png(tex / f"security_rack_{status}.png", security_rack_front(light))
         write_png(tex / f"access_point_rack_{status}.png", access_point_front(light))
         write_png(tex / f"pattern_rack_{status}.png", pattern_rack_front(light))
         write_png(tex / f"compute_rack_{status}.png", compute_rack_front(light))
         write_png(tex / f"pattern_terminal_{status}.png", pattern_terminal_front(light))
-    write_png(tex / "interface_rack_front.png", interface_rack_front())
+    write_png(tex / "interface_adapter_front.png", interface_adapter_front())
+    write_png(tex / "interface_adapter_side.png", interface_adapter_side())
     write_png(tex / "ups_rack_front.png", ups_front())
     item_tex = ASSETS / "textures" / "item"
     for tier, color in BATTERY_COLORS.items():
@@ -443,6 +442,8 @@ def main() -> int:
     for kind, kind_color in STORAGE_KINDS.items():
         for tier, tier_color in TIER_COLORS.items():
             write_png(item_tex / f"{kind}_storage_server_t{tier}.png", storage_server_item(kind_color, tier_color))
+    for name, color in INFINITE_SERVERS.items():
+        write_png(item_tex / f"{name}.png", storage_server_item(color, INFINITE_STRIPE))
 
     models = ASSETS / "models"
     # Controller: one cube per status.
@@ -473,19 +474,6 @@ def main() -> int:
                    {"variants": {f"status={s}": {"model": f"{NS}:block/{rack}_{s}"} for s in RACK_STATUSES}})
         write_json(models / "item" / f"{rack}.json", {"parent": f"{NS}:block/{rack}_online"})
 
-    # Interface Rack: faces the block it exports to (6 directions) and shows its status on the sides.
-    for status in RACK_STATUSES:
-        write_json(models / "block" / f"interface_rack_{status}.json", {
-            "parent": "minecraft:block/orientable",
-            "textures": {"front": f"{NS}:block/interface_rack_front", "side": f"{NS}:block/interface_rack_{status}",
-                         "top": f"{NS}:block/interface_rack_{status}"}})
-    write_json(ASSETS / "blockstates" / "interface_rack.json", {"variants": {
-        f"facing={f},status={st}": ({"model": f"{NS}:block/interface_rack_{st}"} | rot)
-        for f, rot in (("north", {}), ("east", {"y": 90}), ("south", {"y": 180}), ("west", {"y": 270}),
-                       ("up", {"x": 270}), ("down", {"x": 90}))
-        for st in RACK_STATUSES}})
-    write_json(models / "item" / "interface_rack.json", {"parent": f"{NS}:block/interface_rack_online"})
-
     # UPS Rack.
     write_json(models / "block" / "ups_rack.json", {
         "parent": "minecraft:block/cube_column",
@@ -496,7 +484,8 @@ def main() -> int:
     # Plain items.
     for name in [f"battery_module_t{t}" for t in BATTERY_COLORS] + ["network_tool", "machine_server", "access_card", "wireless_terminal",
                                                                  "blank_pattern", "encoded_pattern"] \
-            + [f"memory_module_t{t}" for t in MODULE_TIERS] + [f"coprocessor_t{t}" for t in MODULE_TIERS] + STORAGE_SERVERS:
+            + [f"memory_module_t{t}" for t in MODULE_TIERS] + [f"coprocessor_t{t}" for t in MODULE_TIERS] + STORAGE_SERVERS \
+            + list(INFINITE_SERVERS):
         write_json(models / "item" / f"{name}.json",
                    {"parent": "minecraft:item/generated", "textures": {"layer0": f"{NS}:item/{name}"}})
 
@@ -520,9 +509,32 @@ def main() -> int:
     write_json(models / "block" / "cable_arm.json", {"textures": textures, "elements": [arm(0, 6, "north")]})
     write_json(models / "item" / "cable.json", {"parent": "minecraft:block/block", "textures": textures,
                                                 "elements": [core, arm(0, 6, "north"), arm(10, 16, "south")]})
+    # Interface Adapter: a plate flat on the north side of the cable, on a stem to the core (CableBlock shapes).
+    adapter_textures = {"particle": f"{NS}:block/interface_adapter_side", "front": f"{NS}:block/interface_adapter_front",
+                        "side": f"{NS}:block/interface_adapter_side"}
+
+    def box(frm, to, front_face):
+        faces = {}
+        for d in ("north", "south", "east", "west", "up", "down"):
+            faces[d] = {"texture": "#front" if d == front_face else "#side"}
+        if front_face:
+            faces[front_face]["cullface"] = front_face
+        return {"from": frm, "to": to, "faces": faces}
+
+    write_json(models / "block" / "interface_adapter.json", {"textures": adapter_textures, "elements": [
+        box([2, 2, 0], [14, 14, 3], "north"), box([5, 5, 3], [11, 11, 6], None)]})
+    write_json(models / "item" / "interface_adapter.json", {
+        "parent": f"{NS}:block/interface_adapter",
+        "display": {"gui": {"rotation": [30, 225, 0], "translation": [0, 0, 0], "scale": [0.9, 0.9, 0.9]},
+                    "fixed": {"rotation": [0, 180, 0], "scale": [0.8, 0.8, 0.8]},
+                    "ground": {"translation": [0, 3, 0], "scale": [0.5, 0.5, 0.5]},
+                    "thirdperson_righthand": {"rotation": [75, 45, 0], "translation": [0, 2.5, 0], "scale": [0.5, 0.5, 0.5]},
+                    "firstperson_righthand": {"rotation": [0, 45, 0], "scale": [0.6, 0.6, 0.6]}}})
+    # Cable sides: "true" = an arm (CableSide.CABLE keeps the old boolean name), "adapter" = an Interface Adapter.
     multipart = [{"apply": {"model": f"{NS}:block/cable_core"}}]
     for side, rot in DIRECTIONS.items():
         multipart.append({"when": {side: "true"}, "apply": {"model": f"{NS}:block/cable_arm", "uvlock": False} | rot})
+        multipart.append({"when": {side: "adapter"}, "apply": {"model": f"{NS}:block/interface_adapter", "uvlock": False} | rot})
     for name in CABLES:
         write_json(ASSETS / "blockstates" / f"{name}.json", {"multipart": multipart})
         if name != "cable":
@@ -543,6 +555,9 @@ def main() -> int:
         "block.rackmount.storage_rack": "Storage Rack",
         "block.rackmount.terminal": "Terminal",
         "tooltip.rackmount.item_storage": "%s items, %s types",
+        "tooltip.rackmount.infinite_storage": "Supplies without end; takes nothing in",
+        "item.rackmount.infinite_water_storage_server": "Infinite Water Storage Server",
+        "item.rackmount.infinite_cobblestone_storage_server": "Infinite Cobblestone Storage Server",
         "tooltip.rackmount.fluid_storage": "%s buckets, %s fluids",
         "tooltip.rackmount.chemical_storage": "%s buckets, %s chemicals",
         "tooltip.rackmount.needs_mekanism": "Needs Mekanism",
@@ -644,8 +659,8 @@ def main() -> int:
         "gui.rackmount.controller.chain": "Chain",
         "gui.rackmount.controller.delete": "Delete",
         "gui.rackmount.controller.ungrouped": "Not in a group:",
-        # Phase 7: Interface Rack.
-        "block.rackmount.interface_rack": "Interface Rack",
+        # Phase 7: Interface Adapter (was the Interface Rack).
+        "item.rackmount.interface_adapter": "Interface Adapter",
         "gui.rackmount.interface.import": "Import",
         "gui.rackmount.interface.export": "Export (click with an item)",
         "gui.rackmount.interface.fluid_buffer": "%s mB %s",
@@ -744,6 +759,9 @@ def main() -> int:
         "gui.rackmount.job.status.returning": "Returning items",
         "gui.rackmount.machine.status.crafting": "Crafting (job)",
         "gui.rackmount.machine.status.no_chemical": "Needs chemical",
+        "gui.rackmount.machine.status.no_fluid": "Needs fluid",
+        "gui.rackmount.machine.fluid": "Fluid in: %s: %s mB",
+        "gui.rackmount.machine.fluid_out": "Fluid out: %s: %s mB",
         "gui.rackmount.machine.tank": "%s: %s mB",
         "gui.rackmount.pattern.crafting": "Crafting",
         "gui.rackmount.pattern.processing": "Processing",
@@ -883,7 +901,6 @@ RACKS = {  # name: (tier, part)
     "storage_rack": (1, {"tag": "c:chests/wooden"}),
     "switch_rack": (2, {"item": "minecraft:comparator"}),
     "ups_rack": (2, {"tag": "c:storage_blocks/redstone"}),
-    "interface_rack": (2, {"item": "minecraft:hopper"}),
     "security_rack": (2, {"item": "minecraft:observer"}),
     "pattern_rack": (3, {"item": "minecraft:bookshelf"}),
     "compute_rack": (3, {"item": "minecraft:crafter"}),
@@ -946,6 +963,8 @@ def write_recipes():
                                            f"{NS}:{color}_cable", 8)
     for name, (tier, part) in RACKS.items():
         recipes[name] = shaped(RACK_FRAMES[tier], {"X": part}, f"{NS}:{name}")
+    # Interface Adapter: a hopper on a plate, wired to a cable (the old Interface Rack's tier-2 parts).
+    recipes["interface_adapter"] = shaped([" C ", "GHG", "IRI"], {"H": {"item": "minecraft:hopper"}}, f"{NS}:interface_adapter")
     # Battery, Memory and Co-processor modules: each tier is made from the one below (they hold no data).
     battery_parts = [{"tag": "c:storage_blocks/redstone"}, {"item": f"{NS}:battery_module_t1"}, {"item": f"{NS}:battery_module_t2"}]
     for tier, shell in {1: ["URU", "RXR", "URU"], 2: ["GRG", "RXR", "GRG"], 3: ["DRD", "RXR", "DRD"]}.items():
@@ -961,6 +980,12 @@ def write_recipes():
         for tier, shell in STORAGE_SHELLS.items():
             name = f"{kind}_storage_server_t{tier}"
             recipes[name] = shaped(shell, {"X": core}, f"{NS}:{name}", mods=mods)
+    water = {"item": "minecraft:water_bucket"}
+    recipes["infinite_water_storage_server"] = shaped(["GHG", "HXH", "GQG"], {"H": water, "X": STORAGE_CORES["fluid"]},
+                                                      f"{NS}:infinite_water_storage_server")
+    recipes["infinite_cobblestone_storage_server"] = shaped(
+        ["GHG", "KXK", "GLG"], {"H": water, "L": {"item": "minecraft:lava_bucket"}, "K": {"tag": "c:cobblestones/normal"},
+                                "X": STORAGE_CORES["item"]}, f"{NS}:infinite_cobblestone_storage_server")
     # One Machine Server recipe per built-in server type, from its JSON (machine item, tier, mods).
     types = DATA / NS / "rackmount" / "server_type"
     for path in sorted(types.glob("*.json")):

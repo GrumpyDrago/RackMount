@@ -68,7 +68,7 @@ public final class MachineRackBlock extends Block implements EntityBlock, Networ
             for (ItemStack stack : rack.removeAll()) {
                 Block.popResource(level, pos, stack);
             }
-            NetworkManager.get(serverLevel).machineRemoved(pos, rack.takeTank()); // leaves its group, stops at once
+            NetworkManager.get(serverLevel).machineRemoved(pos, rack.takeFluids(), rack.takeTank()); // leaves its group, stops at once
         }
         NetworkBlocks.removed(state, level, pos, newState);
         super.onRemove(state, level, pos, newState, movedByPiston);

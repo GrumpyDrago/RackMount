@@ -77,6 +77,9 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
             g.fill(tx, ty, tx + 24, ty + 4, 0xFF555555);
             g.fill(tx, ty, tx + Math.max(1, Math.round(24 * menu.tankFill())), ty + 4, tint);
         });
+        // Fluid tanks: what recipes take above the arrow, what they give below it.
+        fluidGauge(g, false, leftPos + 66, topPos + 33);
+        fluidGauge(g, true, leftPos + 66, topPos + 57);
         // Chosen output (stonecutter).
         Panels.slot(g, leftPos + 145, topPos + 25);
         Item selected = menu.selected();
@@ -109,13 +112,39 @@ public final class MachineRackScreen extends AbstractContainerScreen<MachineRack
                     dev.rackmount.storage.ChemicalBridge.get().name(menu.tankChemical().get()),
                     String.format("%,d", menu.tankAmount())), mouseX, mouseY);
         }
+        for (boolean out : new boolean[] {false, true}) {
+            if (overFluid(out, mouseX, mouseY)) {
+                var fluid = menu.fluid(out).get();
+                g.renderTooltip(font, Component.translatable(out ? "gui.rackmount.machine.fluid_out" : "gui.rackmount.machine.fluid",
+                        new net.neoforged.neoforge.fluids.FluidStack(fluid, 1).getHoverName(),
+                        String.format("%,d", menu.fluidAmount(out))), mouseX, mouseY);
+            }
+        }
+    }
+
+    private void fluidGauge(GuiGraphics g, boolean out, int x, int y) {
+        menu.fluid(out).ifPresent(fluid -> {
+            g.fill(x, y, x + 24, y + 4, 0xFF555555);
+            net.neoforged.neoforge.fluids.FluidStack stack = new net.neoforged.neoforge.fluids.FluidStack(fluid, 1_000);
+            var ext = net.neoforged.neoforge.client.extensions.common.IClientFluidTypeExtensions.of(fluid);
+            var sprite = minecraft.getTextureAtlas(net.minecraft.world.inventory.InventoryMenu.BLOCK_ATLAS)
+                    .apply(ext.getStillTexture(stack));
+            int tint = ext.getTintColor(stack);
+            int w = Math.max(1, Math.round(24 * menu.fluidFill(out)));
+            g.blit(x, y, 0, w, 4, sprite, ((tint >> 16) & 0xFF) / 255f, ((tint >> 8) & 0xFF) / 255f, (tint & 0xFF) / 255f, 1f);
+        });
+    }
+
+    private boolean overFluid(boolean out, int mouseX, int mouseY) {
+        int y = topPos + (out ? 57 : 33);
+        return menu.fluid(out).isPresent() && mouseX >= leftPos + 64 && mouseX < leftPos + 92 && mouseY >= y - 2 && mouseY < y + 6;
     }
 
     private static int statusColor(MachineStatus status) {
         return switch (status) {
             case RUNNING, CRAFTING -> 0xFF2E9E4F;
             case IDLE, SLEEPING, WAKING -> 0xFF4A6FA5;
-            case NO_POWER, OFFLINE, NO_CHEMICAL -> 0xFF8A6D1F;
+            case NO_POWER, OFFLINE, NO_CHEMICAL, NO_FLUID -> 0xFF8A6D1F;
             default -> 0xFFB03030;
         };
     }

@@ -13,6 +13,10 @@ import java.util.UUID;
  * unit is mounted in. Space reserved for pending inserts counts toward both limits, so a commit
  * can never overflow the unit. Not thread-safe: owned by one network thread (CLAUDE.md rule 2).
  *
+ * <p>An <em>infinite</em> unit ({@link #infinite}) holds one key in an endless supply: it shows
+ * {@link #INFINITE} of it, extracting never lowers that, it takes no inserts and it has nothing to
+ * save (DESIGN.md §8.2, infinite servers).
+ *
  * @param <K> the key type; must be immutable with value-based {@code equals}/{@code hashCode}
  */
 public final class StorageUnit<K> {
@@ -28,7 +32,12 @@ public final class StorageUnit<K> {
         }
     }
 
+    /** What an infinite unit shows of its key: large, but sums of many such units cannot overflow. */
+    public static final long INFINITE = 1L << 50;
+
     private final UUID id;
+    /** The key an infinite unit supplies, or null for a normal unit. */
+    private K infinite;
     private final long capacity;
     private final int typeLimit;
     private final Map<K, Slot> slots = new HashMap<>();
@@ -70,6 +79,20 @@ public final class StorageUnit<K> {
         return unit;
     }
 
+    /** An infinite unit of {@code key} (capacity 0: it never takes an insert). */
+    public static <K> StorageUnit<K> infinite(UUID id, K key) {
+        StorageUnit<K> unit = new StorageUnit<>(id, 0, 0);
+        unit.infinite = Objects.requireNonNull(key, "key");
+        unit.slots.put(key, new Slot());
+        unit.slots.get(key).stored = INFINITE;
+        unit.storedTotal = INFINITE;
+        return unit;
+    }
+
+    public boolean isInfinite() {
+        return infinite != null;
+    }
+
     public UUID id() {
         return id;
     }
@@ -97,8 +120,11 @@ public final class StorageUnit<K> {
         return slots.size();
     }
 
-    /** Immutable copy of the stored contents (what gets saved). */
+    /** Immutable copy of the stored contents (what gets saved; nothing for an infinite unit). */
     public Map<K, Long> contents() {
+        if (infinite != null) {
+            return Map.of();
+        }
         Map<K, Long> copy = new HashMap<>();
         slots.forEach((key, slot) -> {
             if (slot.stored > 0) {
@@ -167,6 +193,9 @@ public final class StorageUnit<K> {
             throw new IllegalStateException("committing more " + key + " than reserved");
         }
         slot.reservedOut -= amount;
+        if (infinite != null) {
+            return; // an endless supply: nothing is used up
+        }
         slot.stored -= amount;
         storedTotal -= amount;
         cleanUp(key, slot);

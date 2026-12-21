@@ -6,6 +6,7 @@ import dev.rackmount.content.item.MachineServerItem;
 import dev.rackmount.data.ServerType;
 import dev.rackmount.data.ServerTypes;
 import dev.rackmount.storage.ChemicalKey;
+import dev.rackmount.storage.FluidKey;
 import dev.rackmount.world.NetworkManager;
 import java.util.ArrayList;
 import java.util.List;
@@ -27,7 +28,7 @@ import net.minecraft.world.level.block.state.BlockState;
 /**
  * A Machine Rack (DESIGN.md §3.1, §7): one Machine Server, {@value #INPUTS} input slots and
  * {@value #OUTPUTS} output slots. Players fill the inputs and take the outputs in its screen; the
- * Interface Rack will later do the same. Hoppers and pipes cannot reach the slots (§14.3).
+ * Interface Adapters may later do the same. Hoppers and pipes cannot reach the slots (§14.3).
  *
  * <p>It never ticks (CLAUDE.md rule 4): its network's thread keeps time and energy, and the main
  * thread ({@code world/MachineWork}) takes inputs and adds outputs here, in one step per operation,
@@ -54,6 +55,14 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
      */
     private ChemicalKey tankKey;
     private long tankAmount;
+    /**
+     * Fluid tanks (DESIGN.md §7.3): what the server's recipes take (kept topped up by the network)
+     * and what they give (emptied into the network's fluid storage). One fluid each.
+     */
+    private FluidKey fluidKey;
+    private long fluidAmount;
+    private FluidKey fluidOutKey;
+    private long fluidOutAmount;
 
     // Shown in the screen; set by the network manager, not saved.
     private MachineStatus status = MachineStatus.OFFLINE;
@@ -145,6 +154,48 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
         this.tankKey = amount > 0 ? key : null;
         this.tankAmount = amount > 0 ? amount : 0;
         setChanged();
+    }
+
+    /** The fluid tank's fluid, if it holds any. */
+    public Optional<FluidKey> fluidKey() {
+        return fluidAmount > 0 ? Optional.ofNullable(fluidKey) : Optional.empty();
+    }
+
+    public long fluidAmount() {
+        return fluidKey == null ? 0 : fluidAmount;
+    }
+
+    /** Main thread, from {@code MachineWork}: the fluid tank now holds {@code amount} of {@code key}. */
+    public void setFluid(FluidKey key, long amount) {
+        this.fluidKey = amount > 0 ? key : null;
+        this.fluidAmount = amount > 0 ? amount : 0;
+        setChanged();
+    }
+
+    /** The fluid output tank's fluid, if it holds any. */
+    public Optional<FluidKey> fluidOutKey() {
+        return fluidOutAmount > 0 ? Optional.ofNullable(fluidOutKey) : Optional.empty();
+    }
+
+    public long fluidOutAmount() {
+        return fluidOutKey == null ? 0 : fluidOutAmount;
+    }
+
+    /** Main thread, from {@code MachineWork}: the fluid output tank now holds {@code amount} of {@code key}. */
+    public void setFluidOut(FluidKey key, long amount) {
+        this.fluidOutKey = amount > 0 ? key : null;
+        this.fluidOutAmount = amount > 0 ? amount : 0;
+        setChanged();
+    }
+
+    /** Empties both fluid tanks (rack broken): what they held, by fluid. */
+    public java.util.Map<FluidKey, Long> takeFluids() {
+        java.util.Map<FluidKey, Long> out = new java.util.HashMap<>();
+        fluidKey().ifPresent(k -> out.merge(k, fluidAmount, Long::sum));
+        fluidOutKey().ifPresent(k -> out.merge(k, fluidOutAmount, Long::sum));
+        setFluid(null, 0);
+        setFluidOut(null, 0);
+        return out;
     }
 
     public boolean autoSleep() {
@@ -250,6 +301,26 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
             tag.putString("tank", tankKey.id().toString());
             tag.putLong("tank_amount", tankAmount);
         }
+        var ops = registries.createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE);
+        saveFluid(tag, "fluid", fluidKey(), fluidAmount, ops);
+        saveFluid(tag, "fluid_out", fluidOutKey(), fluidOutAmount, ops);
+    }
+
+    private static void saveFluid(CompoundTag tag, String name, Optional<FluidKey> key, long amount,
+                                  com.mojang.serialization.DynamicOps<net.minecraft.nbt.Tag> ops) {
+        key.flatMap(k -> FluidKey.CODEC.encodeStart(ops, k).result()).ifPresent(t -> {
+            tag.put(name, t);
+            tag.putLong(name + "_amount", amount);
+        });
+    }
+
+    /** A saved fluid tank; a fluid that no longer exists is kept as unreadable (logged), never silently dropped. */
+    private static FluidKey loadFluid(CompoundTag tag, String name, com.mojang.serialization.DynamicOps<net.minecraft.nbt.Tag> ops) {
+        if (!tag.contains(name) || tag.getLong(name + "_amount") <= 0) {
+            return null;
+        }
+        return FluidKey.CODEC.parse(ops, tag.get(name)).resultOrPartial(err -> com.mojang.logging.LogUtils.getLogger()
+                .warn("Machine Rack fluid tank '{}' could not be read and is emptied: {}", name, err)).orElse(null);
     }
 
     @Override
@@ -270,6 +341,11 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
         ResourceLocation tank = ResourceLocation.tryParse(tag.getString("tank"));
         tankKey = tank != null && tag.getLong("tank_amount") > 0 ? new ChemicalKey(tank) : null;
         tankAmount = tankKey == null ? 0 : tag.getLong("tank_amount");
+        var ops = registries.createSerializationContext(net.minecraft.nbt.NbtOps.INSTANCE);
+        fluidKey = loadFluid(tag, "fluid", ops);
+        fluidAmount = fluidKey == null ? 0 : tag.getLong("fluid_amount");
+        fluidOutKey = loadFluid(tag, "fluid_out", ops);
+        fluidOutAmount = fluidOutKey == null ? 0 : tag.getLong("fluid_out_amount");
     }
 
     /** The rack's slots as a container for its screen. Slot 0 takes one Machine Server. */

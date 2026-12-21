@@ -528,26 +528,32 @@ final class CraftingWork {
         int wanted = Math.clamp(amount, 1, RackmountConfig.MAX_CRAFT_REQUEST.get());
         int id = ++s.requestCounter;
         s.plan = null;
-        plan(s, id, key, wanted, plan -> preview(s, id, plan));
+        plan(s.player.server, () -> !s.closed && s.requestCounter == id, key, wanted, plan -> preview(s, id, plan), () -> { });
     }
 
-    private void plan(TerminalSession s, int id, ItemKey key, long amount,
-                      java.util.function.Consumer<CraftPlan<ItemKey, EncodedPattern>> then) {
+    /**
+     * Plans {@code amount} of {@code key} against a snapshot of storage, on a planner thread. Then
+     * runs {@code then} on the main thread if {@code wanted} still holds, or {@code failed} if the
+     * network stopped or planning threw.
+     */
+    private void plan(net.minecraft.server.MinecraftServer server, java.util.function.BooleanSupplier wanted, ItemKey key,
+                      long amount, java.util.function.Consumer<CraftPlan<ItemKey, EncodedPattern>> then, Runnable failed) {
         PatternBook<ItemKey, EncodedPattern> patterns = book;
         Set<String> available = targets;
         Planner.Limits limits = Planner.Limits.of(RackmountConfig.MAX_PLAN_DEPTH.get(), RackmountConfig.PLAN_TIME_MILLIS.get());
-        RuntimeService service = RuntimeService.get(s.player.server);
+        RuntimeService service = RuntimeService.get(server);
         service.transfer(running.host,
                 n -> n.accessibleItems().map(NetworkStorage::availableSnapshot).orElse(Map.of()),
                 stock -> Planners.submit(() -> Planner.plan(key, amount, stock, patterns, available, limits))
-                        .whenComplete((plan, error) -> service.effect(server -> {
+                        .whenComplete((plan, error) -> service.effect(srv -> {
                             if (error != null) {
                                 LOGGER.error("Planning {} x {} failed", amount, key, error);
-                            } else if (!s.closed && s.requestCounter == id) {
+                                failed.run();
+                            } else if (wanted.getAsBoolean()) {
                                 then.accept(plan);
                             }
                         })),
-                () -> { });
+                failed);
     }
 
     private void preview(TerminalSession s, int id, CraftPlan<ItemKey, EncodedPattern> plan) {
@@ -583,11 +589,12 @@ final class CraftingWork {
                 n -> n.accessibleItems().map(st -> takeAll(st, take)).orElse(take.isEmpty()),
                 ok -> {
                     if (ok) {
-                        begin(level, s.player, plan);
+                        begin(level, s.player.getUUID(), s.player.getGameProfile().getName(), s.player, plan);
                     } else if (mayRetry) {
                         // Storage changed since the preview: plan once more (DESIGN.md §9.3 step 4).
                         int id = ++s.requestCounter;
-                        plan(s, id, plan.target(), plan.amount(), again -> reserve(s, again, false));
+                        plan(s.player.server, () -> !s.closed && s.requestCounter == id, plan.target(), plan.amount(),
+                                again -> reserve(s, again, false), () -> { });
                     } else {
                         s.player.displayClientMessage(Component.translatable("message.rackmount.craft.changed"), true);
                     }
@@ -607,13 +614,59 @@ final class CraftingWork {
         return true;
     }
 
-    private void begin(ServerLevel level, ServerPlayer player, CraftPlan<ItemKey, EncodedPattern> plan) {
+    /** Starts a job whose items are already out of storage. {@code player}: who to tell, or null. */
+    private long begin(ServerLevel level, java.util.UUID requester, String requesterName, ServerPlayer player,
+                       CraftPlan<ItemKey, EncodedPattern> plan) {
         CraftingJobs data = CraftingJobs.get(level.getServer());
         long id = data.nextId(running.key);
-        data.add(running.key, CraftJob.start(id, plan), player.getUUID(), player.getGameProfile().getName());
-        player.displayClientMessage(Component.translatable("message.rackmount.craft.started", plan.amount(),
-                plan.target().toStack(1).getHoverName()), true);
+        data.add(running.key, CraftJob.start(id, plan), requester, requesterName);
+        if (player != null) {
+            player.displayClientMessage(Component.translatable("message.rackmount.craft.started", plan.amount(),
+                    plan.target().toStack(1).getHoverName()), true);
+        }
         running.terminals.sendJobs(views(data.jobs(running.key)));
+        return id;
+    }
+
+    // ---- requests from computers (DESIGN.md §12, CC: Tweaked) ---------------------------------------
+
+    /**
+     * Plans {@code amount} of {@code key} and starts it if it can run now, with no preview to
+     * confirm. {@code done} runs exactly once, on the main thread. The caller checked CRAFT.
+     */
+    void computerCraft(ServerLevel level, ItemKey key, long amount, String requesterName,
+                       java.util.function.Consumer<ComputerAccess.CraftResult> done) {
+        long wanted = Math.clamp(amount, 1, RackmountConfig.MAX_CRAFT_REQUEST.get());
+        plan(level.getServer(), () -> true, key, wanted, plan -> startForComputer(level, plan, requesterName, done, true),
+                () -> done.accept(ComputerAccess.CraftResult.failed("not_running")));
+    }
+
+    private void startForComputer(ServerLevel level, CraftPlan<ItemKey, EncodedPattern> plan, String requesterName,
+                                  java.util.function.Consumer<ComputerAccess.CraftResult> done, boolean mayRetry) {
+        if (!plan.startable()) {
+            done.accept(new ComputerAccess.CraftResult(0, plan.status().name().toLowerCase(java.util.Locale.ROOT), Map.copyOf(plan.missing())));
+            return;
+        }
+        if (!computeFor(level, plan.jobSize())) {
+            done.accept(ComputerAccess.CraftResult.failed("no_compute"));
+            return;
+        }
+        Map<ItemKey, Long> take = plan.fromStorage();
+        RuntimeService.get(level.getServer()).transfer(running.host,
+                n -> n.accessibleItems().map(st -> takeAll(st, take)).orElse(take.isEmpty()),
+                ok -> {
+                    if (ok) {
+                        done.accept(new ComputerAccess.CraftResult(begin(level, null, requesterName, null, plan), null, Map.of()));
+                    } else if (mayRetry) {
+                        // Storage changed since planning: plan once more (DESIGN.md §9.3 step 4).
+                        plan(level.getServer(), () -> true, plan.target(), plan.amount(),
+                                again -> startForComputer(level, again, requesterName, done, false),
+                                () -> done.accept(ComputerAccess.CraftResult.failed("not_running")));
+                    } else {
+                        done.accept(ComputerAccess.CraftResult.failed("storage_changed"));
+                    }
+                },
+                () -> done.accept(ComputerAccess.CraftResult.failed("not_running")));
     }
 
     /** Cancels a job: no more crafts start; running batches end; its items go back to storage. */

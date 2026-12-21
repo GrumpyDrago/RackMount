@@ -4,7 +4,6 @@ import dev.rackmount.Rackmount;
 import dev.rackmount.content.block.AccessPointRackBlock;
 import dev.rackmount.content.block.CableBlock;
 import dev.rackmount.content.block.ControllerBlock;
-import dev.rackmount.content.block.InterfaceRackBlock;
 import dev.rackmount.content.block.LoadBankRackBlock;
 import dev.rackmount.content.block.MachineRackBlock;
 import dev.rackmount.content.block.ModuleRackBlock;
@@ -43,7 +42,7 @@ public final class RackmountJadePlugin implements IWailaPlugin {
     /** Jade matches providers by class and superclasses, not interfaces: every network block. */
     private static final List<Class<? extends Block>> BLOCKS = List.of(ControllerBlock.class, CableBlock.class,
             SwitchRackBlock.class, StorageRackBlock.class, TerminalBlock.class, MachineRackBlock.class,
-            InterfaceRackBlock.class, SecurityRackBlock.class, AccessPointRackBlock.class, LoadBankRackBlock.class,
+            SecurityRackBlock.class, AccessPointRackBlock.class, LoadBankRackBlock.class,
             UpsRackBlock.class, ModuleRackBlock.class);
 
     @Override

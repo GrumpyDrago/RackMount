@@ -55,6 +55,14 @@ public final class BlockInfo {
                 tag.putString("tank", k.id().toString());
                 tag.putLong("tank_amount", machine.tankAmount());
             });
+            machine.fluidKey().ifPresent(k -> {
+                tag.putString("fluid", net.minecraft.core.registries.BuiltInRegistries.FLUID.getKey(k.fluid()).toString());
+                tag.putLong("fluid_amount", machine.fluidAmount());
+            });
+            machine.fluidOutKey().ifPresent(k -> {
+                tag.putString("fluid_out", net.minecraft.core.registries.BuiltInRegistries.FLUID.getKey(k.fluid()).toString());
+                tag.putLong("fluid_out_amount", machine.fluidOutAmount());
+            });
         }
         if (be instanceof StorageRackBlockEntity storage) {
             int mounted = 0;
@@ -101,6 +109,13 @@ public final class BlockInfo {
                 ChemicalKey key = new ChemicalKey(ResourceLocation.parse(tag.getString("tank")));
                 out.add(Component.translatable("gui.rackmount.machine.tank", ChemicalBridge.get().name(key),
                         tag.getLong("tank_amount")));
+            }
+            for (String name : new String[] {"fluid", "fluid_out"}) {
+                if (tag.contains(name)) {
+                    var fluid = net.minecraft.core.registries.BuiltInRegistries.FLUID.get(ResourceLocation.parse(tag.getString(name)));
+                    out.add(Component.translatable("gui.rackmount.machine." + name,
+                            new net.neoforged.neoforge.fluids.FluidStack(fluid, 1).getHoverName(), tag.getLong(name + "_amount")));
+                }
             }
         }
         if (tag.contains("servers")) {

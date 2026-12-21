@@ -43,6 +43,21 @@ final class Panels {
     }
 
     /** 999, 1.2k, 34k, 5.6M, ... */
+    /** A stored amount for a Terminal cell: an infinite supply (DESIGN.md §8.2) shows as ∞. */
+    static String stock(long n) {
+        return n >= dev.rackmount.core.storage.StorageUnit.INFINITE ? "\u221E" : compact(n);
+    }
+
+    /** A stored fluid or chemical amount in mB, shown in buckets. */
+    static String stockBuckets(long mb) {
+        return mb >= dev.rackmount.core.storage.StorageUnit.INFINITE ? "\u221E" : compact(mb / 1_000) + "B";
+    }
+
+    /** A stored amount for a tooltip, in full. */
+    static String full(long n) {
+        return n >= dev.rackmount.core.storage.StorageUnit.INFINITE ? "\u221E" : String.format("%,d", n);
+    }
+
     static String compact(long n) {
         if (n < 1_000) {
             return Long.toString(n);

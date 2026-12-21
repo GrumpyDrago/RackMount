@@ -1,9 +1,8 @@
 package dev.rackmount.content.menu;
 
-import dev.rackmount.content.RackmountBlocks;
 import dev.rackmount.content.RackmountMenus;
-import dev.rackmount.content.blockentity.InterfaceRackBlockEntity.Stock;
-import dev.rackmount.content.blockentity.InterfaceRackBlockEntity;
+import dev.rackmount.content.blockentity.InterfaceAdapter;
+import dev.rackmount.content.blockentity.InterfaceAdapter.Stock;
 import dev.rackmount.packet.InterfaceStockPayload;
 import dev.rackmount.storage.ChemicalBridge;
 import dev.rackmount.storage.ChemicalKey;
@@ -23,15 +22,15 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.material.Fluid;
 
 /**
- * The Interface Rack screen (DESIGN.md §3.1, §14.3): the import buffer (items can be taken out),
+ * The Interface Adapter screen (DESIGN.md §3.1, §14.3): the import buffer (items can be taken out),
  * the buffered fluid, and 9 export slots. Clicking an export slot with an item makes it the filter
  * (a filled fluid container filters its fluid); an empty hand clears it. Amount and mode come in an
  * {@link InterfaceStockPayload}.
  */
-public final class InterfaceRackMenu extends AbstractContainerMenu implements GhostMenu {
+public final class InterfaceAdapterMenu extends AbstractContainerMenu implements GhostMenu {
 
-    public static final int BUFFER = InterfaceRackBlockEntity.BUFFER_SLOTS;
-    public static final int STOCK = InterfaceRackBlockEntity.STOCK_SLOTS;
+    public static final int BUFFER = InterfaceAdapter.BUFFER_SLOTS;
+    public static final int STOCK = InterfaceAdapter.STOCK_SLOTS;
     public static final int FIRST_STOCK = BUFFER;
     public static final int STOCK_Y = 60;
     /** Default amount kept for a new fluid filter (one bucket). */
@@ -48,10 +47,10 @@ public final class InterfaceRackMenu extends AbstractContainerMenu implements Gh
     private final ContainerData data;
     private final ContainerLevelAccess access;
     /** Server side only. */
-    private final InterfaceRackBlockEntity rack;
+    private final InterfaceAdapter rack;
 
     /** Server side. */
-    public InterfaceRackMenu(int containerId, Inventory inventory, InterfaceRackBlockEntity rack) {
+    public InterfaceAdapterMenu(int containerId, Inventory inventory, InterfaceAdapter rack) {
         this(containerId, inventory, rack.bufferView(), new Filters(rack), new ContainerData() {
             @Override
             public int get(int index) {
@@ -87,19 +86,20 @@ public final class InterfaceRackMenu extends AbstractContainerMenu implements Gh
             public int getCount() {
                 return DATA_COUNT;
             }
-        }, ContainerLevelAccess.create(rack.getLevel(), rack.getBlockPos()), rack);
+        }, ContainerLevelAccess.create(rack.host().getLevel(), rack.host().getBlockPos()), rack);
     }
 
     /** Client side, from the open-screen packet. */
-    public static InterfaceRackMenu client(int containerId, Inventory inventory, RegistryFriendlyByteBuf buf) {
+    public static InterfaceAdapterMenu client(int containerId, Inventory inventory, RegistryFriendlyByteBuf buf) {
         buf.readBlockPos();
-        return new InterfaceRackMenu(containerId, inventory, new SimpleContainer(BUFFER), new SimpleContainer(STOCK),
+        buf.readEnum(net.minecraft.core.Direction.class);
+        return new InterfaceAdapterMenu(containerId, inventory, new SimpleContainer(BUFFER), new SimpleContainer(STOCK),
                 new SimpleContainerData(DATA_COUNT), ContainerLevelAccess.NULL, null);
     }
 
-    private InterfaceRackMenu(int containerId, Inventory inventory, Container buffer, Container filters, ContainerData data,
-                              ContainerLevelAccess access, InterfaceRackBlockEntity rack) {
-        super(RackmountMenus.INTERFACE_RACK.get(), containerId);
+    private InterfaceAdapterMenu(int containerId, Inventory inventory, Container buffer, Container filters, ContainerData data,
+                              ContainerLevelAccess access, InterfaceAdapter rack) {
+        super(RackmountMenus.INTERFACE_ADAPTER.get(), containerId);
         checkContainerSize(buffer, BUFFER);
         checkContainerSize(filters, STOCK);
         this.data = data;
@@ -236,11 +236,11 @@ public final class InterfaceRackMenu extends AbstractContainerMenu implements Gh
 
     @Override
     public boolean stillValid(Player player) {
-        return stillValid(access, player, RackmountBlocks.INTERFACE_RACK.get());
+        return rack != null && rack.bufferView().stillValid(player); // the adapter is still there and in reach
     }
 
     /** The export filters as a read-only container, so the screen shows them like items. */
-    private record Filters(InterfaceRackBlockEntity rack) implements Container {
+    private record Filters(InterfaceAdapter rack) implements Container {
 
         @Override
         public int getContainerSize() {

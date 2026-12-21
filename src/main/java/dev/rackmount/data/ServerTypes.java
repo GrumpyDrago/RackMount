@@ -39,6 +39,8 @@ public final class ServerTypes {
     private static volatile Map<ResourceLocation, ServerType> loaded = Map.of();
     private static volatile Map<ResourceLocation, ServerType> index = Map.of();
     private static volatile Map<ResourceLocation, ServerType> client = Map.of();
+    /** GameTest runs only: types no datapack ships (kept across reloads). */
+    private static final Map<ResourceLocation, ServerType> TEST_TYPES = new java.util.concurrent.ConcurrentHashMap<>();
     /** Increases with every change of {@link #index}; networks re-check their racks when it does. */
     private static volatile int version;
 
@@ -68,6 +70,19 @@ public final class ServerTypes {
         client = Map.copyOf(new TreeMap<>(types));
     }
 
+    /**
+     * GameTest runs only (system property {@code rackmount.gametest}): adds a type no datapack ships,
+     * for machines that exist only in tests. Refused on a normal server.
+     */
+    public static void addForTests(ResourceLocation id, ServerType type) {
+        if (!Boolean.getBoolean("rackmount.gametest")) {
+            throw new IllegalStateException("test server types are only for GameTest runs");
+        }
+        if (!type.equals(TEST_TYPES.put(id, type))) {
+            refresh();
+        }
+    }
+
     /** Applies the config's allow and deny lists to what the datapacks gave. */
     public static void refresh() {
         Map<ResourceLocation, ServerType> filtered = new TreeMap<>();
@@ -82,6 +97,7 @@ public final class ServerTypes {
             }
             filtered.put(id, type);
         });
+        filtered.putAll(TEST_TYPES);
         index = java.util.Collections.unmodifiableMap(new LinkedHashMap<>(filtered));
         version++;
     }

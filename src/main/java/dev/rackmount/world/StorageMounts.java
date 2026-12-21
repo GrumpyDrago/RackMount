@@ -29,10 +29,12 @@ import net.minecraft.world.item.ItemStack;
  */
 final class StorageMounts {
 
-    private record Want(BlockPos rack, int slot, StorageKind<?> kind, long capacity, int typeLimit, int priority) {
+    /** {@code supply}: what an infinite server supplies, null for a normal one. */
+    private record Want(BlockPos rack, int slot, StorageKind<?> kind, long capacity, int typeLimit, int priority,
+                        Object supply) {
     }
 
-    private record Mounted(BlockPos rack, int slot, StorageKind<?> kind, int priority) {
+    private record Mounted(BlockPos rack, int slot, StorageKind<?> kind, int priority, Object supply) {
     }
 
     private final NetworkManager.Running running;
@@ -81,7 +83,7 @@ final class StorageMounts {
                 }
                 UUID id = StorageServerItem.ensureId(stack);
                 candidates.computeIfAbsent(id, k -> new ArrayList<>()).add(new Want(pos, i, server.kind(),
-                        server.capacity(), server.typeLimit(), rack.storagePriority()));
+                        server.capacity(), server.typeLimit(), rack.storagePriority(), server.supply()));
             }
         }
 
@@ -109,12 +111,12 @@ final class StorageMounts {
             UUID id = e.getKey();
             Mounted m = e.getValue();
             Want w = winners.get(id);
-            if (w == null || w.kind() != m.kind()) {
+            if (w == null || w.kind() != m.kind() || !java.util.Objects.equals(w.supply(), m.supply())) {
                 service.unmount(running.host, id);
                 mounted.remove(id);
             } else if (!w.rack().equals(m.rack()) || w.slot() != m.slot() || w.priority() != m.priority()) {
                 service.updateUnit(running.host, id, w.rack(), w.priority());
-                mounted.put(id, new Mounted(w.rack(), w.slot(), w.kind(), w.priority()));
+                mounted.put(id, new Mounted(w.rack(), w.slot(), w.kind(), w.priority(), m.supply()));
             }
         }
         pending.clear();
@@ -130,11 +132,11 @@ final class StorageMounts {
 
     private void tryMount(RuntimeService service, UUID id, Want w) {
         StorageRegistry.Status status = service.mount(running.host, id, w.kind(), w.capacity(), w.typeLimit(),
-                w.priority(), w.rack());
+                w.priority(), w.rack(), w.supply());
         ServerSlotState state;
         switch (status) {
             case OK -> {
-                mounted.put(id, new Mounted(w.rack(), w.slot(), w.kind(), w.priority()));
+                mounted.put(id, new Mounted(w.rack(), w.slot(), w.kind(), w.priority(), w.supply()));
                 pending.remove(id);
                 state = ServerSlotState.MOUNTED;
             }

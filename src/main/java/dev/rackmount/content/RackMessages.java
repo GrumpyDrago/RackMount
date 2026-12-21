@@ -27,7 +27,8 @@ public final class RackMessages {
     }
 
     public static void rackInfo(Player player, BlockState state, RackBlockEntity rack) {
-        RackStatus status = state.hasProperty(RackStatus.PROPERTY) ? state.getValue(RackStatus.PROPERTY) : RackStatus.OFFLINE;
+        RackStatus status = rack instanceof dev.rackmount.content.blockentity.CableBlockEntity cable ? cable.status()
+                : state.hasProperty(RackStatus.PROPERTY) ? state.getValue(RackStatus.PROPERTY) : RackStatus.OFFLINE;
         player.displayClientMessage(Component.translatable("message.rackmount.rack.info",
                 state.getBlock().getName(), status(status), rack.priority(), onOff(rack.critical()),
                 rack.draw(), rack.ports()), false);

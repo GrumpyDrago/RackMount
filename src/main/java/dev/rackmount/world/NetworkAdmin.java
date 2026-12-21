@@ -140,7 +140,7 @@ public final class NetworkAdmin {
         for (StorageUnit<K> u : storage.units()) {
             units++;
             types.addAll(u.contents().keySet());
-            total += u.storedTotal();
+            total += u.isInfinite() ? 0 : u.storedTotal(); // an endless supply is not stored
         }
         return new long[] {units, types.size(), total};
     }

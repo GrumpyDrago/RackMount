@@ -46,7 +46,8 @@ public final class RackmountItems {
     public static final DeferredItem<BlockItem> STORAGE_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.STORAGE_RACK);
     public static final DeferredItem<BlockItem> TERMINAL = ITEMS.registerSimpleBlockItem(RackmountBlocks.TERMINAL);
     public static final DeferredItem<BlockItem> MACHINE_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.MACHINE_RACK);
-    public static final DeferredItem<BlockItem> INTERFACE_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.INTERFACE_RACK);
+    public static final DeferredItem<dev.rackmount.content.item.InterfaceAdapterItem> INTERFACE_ADAPTER = ITEMS.registerItem(
+            "interface_adapter", dev.rackmount.content.item.InterfaceAdapterItem::new, new Item.Properties());
     public static final DeferredItem<BlockItem> SECURITY_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.SECURITY_RACK);
     public static final DeferredItem<BlockItem> ACCESS_POINT_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.ACCESS_POINT_RACK);
     public static final DeferredItem<dev.rackmount.content.item.AccessCardItem> ACCESS_CARD = ITEMS.registerItem("access_card",
@@ -79,6 +80,16 @@ public final class RackmountItems {
     /** Item Storage Server T1-T4, then Fluid, then Chemical (Mekanism) Storage Server T1-T4. */
     public static final List<DeferredItem<StorageServerItem>> STORAGE_SERVERS = new ArrayList<>();
     public static final Map<NodeColor, DeferredItem<BlockItem>> CABLES = new EnumMap<>(NodeColor.class);
+    /** Storage Servers that supply water or cobblestone without end (DESIGN.md §8.2). */
+    public static final DeferredItem<StorageServerItem> INFINITE_WATER_SERVER = ITEMS.registerItem(
+            "infinite_water_storage_server", p -> StorageServerItem.infinite(StorageKind.FLUID,
+                    () -> dev.rackmount.storage.FluidKey.of(new net.neoforged.neoforge.fluids.FluidStack(
+                            net.minecraft.world.level.material.Fluids.WATER, 1)), p),
+            new Item.Properties().stacksTo(1));
+    public static final DeferredItem<StorageServerItem> INFINITE_COBBLESTONE_SERVER = ITEMS.registerItem(
+            "infinite_cobblestone_storage_server", p -> StorageServerItem.infinite(StorageKind.ITEM,
+                    () -> dev.rackmount.storage.ItemKey.of(new ItemStack(net.minecraft.world.item.Items.COBBLESTONE)), p),
+            new Item.Properties().stacksTo(1));
 
     /** The Chemical Storage Servers (hidden from creative tabs and recipe viewers without Mekanism). */
     public static List<Item> chemicalServers() {
@@ -121,8 +132,10 @@ public final class RackmountItems {
                                 .filter(item -> item.get().kind() != StorageKind.CHEMICAL
                                         || dev.rackmount.storage.ChemicalBridge.get().present())
                                 .forEach(item -> output.accept(item.get()));
+                        output.accept(INFINITE_WATER_SERVER.get());
+                        output.accept(INFINITE_COBBLESTONE_SERVER.get());
                         output.accept(MACHINE_RACK.get());
-                        output.accept(INTERFACE_RACK.get());
+                        output.accept(INTERFACE_ADAPTER.get());
                         output.accept(SECURITY_RACK.get());
                         output.accept(ACCESS_POINT_RACK.get());
                         output.accept(ACCESS_CARD.get());

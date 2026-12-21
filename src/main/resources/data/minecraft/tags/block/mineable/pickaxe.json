@@ -8,7 +8,6 @@
     "rackmount:storage_rack",
     "rackmount:terminal",
     "rackmount:machine_rack",
-    "rackmount:interface_rack",
     "rackmount:security_rack",
     "rackmount:access_point_rack",
     "rackmount:pattern_rack",

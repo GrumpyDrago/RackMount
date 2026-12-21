@@ -6,12 +6,12 @@ import dev.rackmount.content.RackmountBlocks;
 import dev.rackmount.content.RackmountDataComponents;
 import dev.rackmount.content.RackmountItems;
 import dev.rackmount.content.block.TerminalBlock;
-import dev.rackmount.content.blockentity.InterfaceRackBlockEntity;
+import dev.rackmount.content.blockentity.InterfaceAdapter;
 import dev.rackmount.content.blockentity.MachineRackBlockEntity;
 import dev.rackmount.content.blockentity.RackBlockEntity;
 import dev.rackmount.content.blockentity.StorageRackBlockEntity;
 import dev.rackmount.content.item.MachineServerItem;
-import dev.rackmount.content.menu.InterfaceRackMenu;
+import dev.rackmount.content.menu.InterfaceAdapterMenu;
 import dev.rackmount.content.menu.TerminalMenu;
 import dev.rackmount.core.power.PowerSnapshot;
 import dev.rackmount.core.storage.NetworkStorage;
@@ -63,7 +63,7 @@ import net.neoforged.neoforge.network.payload.AdvancedOpenScreenPayload;
  * the payload, tested here on the server). Also the other admin commands, the profiler's numbers,
  * ghost slots and the Jade tooltip data.
  *
- * <p>A row east of the Controller: Storage Rack, a Furnace Machine Rack, an Interface Rack; a
+ * <p>A row east of the Controller: Storage Rack, a Furnace Machine Rack, a cable with an Interface Adapter; a
  * Pattern Terminal sits on the Controller.
  */
 @GameTestHolder(Rackmount.MOD_ID)
@@ -87,7 +87,7 @@ public final class AdminGameTests {
         h.setBlock(CONTROLLER, RackmountBlocks.CONTROLLER.get());
         h.setBlock(STORAGE, RackmountBlocks.STORAGE_RACK.get());
         h.setBlock(FURNACE, RackmountBlocks.MACHINE_RACK.get());
-        h.setBlock(INTERFACE, RackmountBlocks.INTERFACE_RACK.get());
+        Adapters.place(h, INTERFACE, net.minecraft.core.Direction.UP);
         h.setBlock(TERMINAL, RackmountBlocks.PATTERN_TERMINAL.get());
         RuntimeGameTests.powerEachTick(h, CONTROLLER);
         ItemStack server = new ItemStack(RackmountItems.STORAGE_SERVERS.get(0).get());
@@ -562,14 +562,14 @@ public final class AdminGameTests {
                     h.assertTrue(inventoryTotal(p[0]) == items, "a ghost moved items");
                     p[0].closeContainer();
 
-                    InterfaceRackBlockEntity rack = h.getBlockEntity(INTERFACE);
+                    InterfaceAdapter rack = Adapters.get(h, INTERFACE, net.minecraft.core.Direction.UP);
                     p[0].openMenu(new net.minecraft.world.SimpleMenuProvider(
-                            (id, inv, pl) -> new InterfaceRackMenu(id, inv, rack), Component.empty()));
-                    InterfaceRackMenu im = (InterfaceRackMenu) p[0].containerMenu;
-                    im.setGhost(InterfaceRackMenu.FIRST_STOCK + 2, new ItemStack(Items.COBBLESTONE, 32));
+                            (id, inv, pl) -> new InterfaceAdapterMenu(id, inv, rack), Component.empty()));
+                    InterfaceAdapterMenu im = (InterfaceAdapterMenu) p[0].containerMenu;
+                    im.setGhost(InterfaceAdapterMenu.FIRST_STOCK + 2, new ItemStack(Items.COBBLESTONE, 32));
                     h.assertTrue(rack.stock(2).filter().is(Items.COBBLESTONE) && rack.stock(2).amount() == 32,
                             "export filter " + rack.stock(2));
-                    im.setGhost(InterfaceRackMenu.FIRST_STOCK + 2, new ItemStack(Items.WATER_BUCKET));
+                    im.setGhost(InterfaceAdapterMenu.FIRST_STOCK + 2, new ItemStack(Items.WATER_BUCKET));
                     h.assertTrue(rack.stock(2).fluid(), "a bucket filter is not a fluid filter");
                     im.setGhost(0, new ItemStack(Items.DIAMOND));
                     h.assertTrue(inventoryTotal(p[0]) == items, "a filter moved items");

@@ -1,0 +1,27 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "GHG",
+    "HXH",
+    "GQG"
+  ],
+  "key": {
+    "G": {
+      "tag": "c:ingots/gold"
+    },
+    "H": {
+      "item": "minecraft:water_bucket"
+    },
+    "X": {
+      "tag": "c:buckets/empty"
+    },
+    "Q": {
+      "tag": "c:gems/quartz"
+    }
+  },
+  "result": {
+    "id": "rackmount:infinite_water_storage_server",
+    "count": 1
+  }
+}

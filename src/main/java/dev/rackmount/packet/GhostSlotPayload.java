@@ -10,7 +10,7 @@ import net.minecraft.world.item.ItemStack;
 
 /**
  * Client → server: an ingredient dragged from a recipe viewer onto a ghost slot (a pattern
- * encoder input or an Interface Rack export filter). Sets a copy; no item moves.
+ * encoder input or an Interface Adapter export filter). Sets a copy; no item moves.
  */
 public record GhostSlotPayload(int containerId, int slot, ItemStack stack) implements CustomPacketPayload {
 

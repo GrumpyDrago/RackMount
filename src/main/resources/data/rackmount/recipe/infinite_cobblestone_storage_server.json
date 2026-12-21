@@ -1,0 +1,30 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "GHG",
+    "KXK",
+    "GLG"
+  ],
+  "key": {
+    "G": {
+      "tag": "c:ingots/gold"
+    },
+    "H": {
+      "item": "minecraft:water_bucket"
+    },
+    "K": {
+      "tag": "c:cobblestones/normal"
+    },
+    "X": {
+      "tag": "c:chests/wooden"
+    },
+    "L": {
+      "item": "minecraft:lava_bucket"
+    }
+  },
+  "result": {
+    "id": "rackmount:infinite_cobblestone_storage_server",
+    "count": 1
+  }
+}

@@ -47,10 +47,12 @@ public final class MekanismCompat {
         return ResourceLocation.fromNamespaceAndPath(Rackmount.MOD_ID, path);
     }
 
-    /** Interface Rack: chemical import from any side, like fluids (DESIGN.md §14.3). */
+    /** Interface Adapters: chemical import from the faced block, like fluids (DESIGN.md §14.3). */
     private static void registerCapabilities(RegisterCapabilitiesEvent event) {
-        event.registerBlockEntity(CHEMICAL_BLOCK, RackmountBlockEntities.INTERFACE_RACK.get(),
-                (rack, side) -> new InterfaceChemicalHandler(rack));
+        event.registerBlockEntity(CHEMICAL_BLOCK, RackmountBlockEntities.CABLE.get(), (cable, side) -> {
+            var adapter = cable.adapter(side);
+            return adapter == null ? null : new InterfaceChemicalHandler(adapter);
+        });
     }
 
     private static void registerGameTests(RegisterGameTestsEvent event) {

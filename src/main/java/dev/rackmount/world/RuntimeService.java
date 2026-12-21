@@ -178,27 +178,29 @@ public final class RuntimeService {
 
     /** Mounts an item unit without a rack (tests, tools). True if mounted. */
     public boolean mount(NetworkHost<RackNetwork> host, UUID id, long capacity, int typeLimit, int priority) {
-        return mount(host, id, StorageKind.ITEM, capacity, typeLimit, priority, null) == StorageRegistry.Status.OK;
+        return mount(host, id, StorageKind.ITEM, capacity, typeLimit, priority, null, null) == StorageRegistry.Status.OK;
     }
 
     /**
      * Mounts storage unit {@code id} in a network, in {@code rack} (null: no rack). Refused, changing
      * nothing, if the registry will not check it out: another rack holds it, it is still being
-     * returned, or the id is of the other kind (DESIGN.md §8.2).
+     * returned, or the id is of the other kind (DESIGN.md §8.2). With a {@code supply} key (of
+     * {@code kind}) it mounts an infinite unit of that key, which has no contents: it checks in empty.
      */
     public StorageRegistry.Status mount(NetworkHost<RackNetwork> host, UUID id, StorageKind<?> kind, long capacity,
-                                        int typeLimit, int priority, BlockPos rack) {
+                                        int typeLimit, int priority, BlockPos rack, Object supply) {
         if (kind == StorageKind.FLUID) {
-            return mount(host, id, StorageKind.FLUID, capacity, typeLimit, priority, rack, RackNetwork::mountFluids);
+            return mount(host, id, StorageKind.FLUID, capacity, typeLimit, priority, rack, supply, RackNetwork::mountFluids);
         }
         if (kind == StorageKind.CHEMICAL) {
-            return mount(host, id, StorageKind.CHEMICAL, capacity, typeLimit, priority, rack, RackNetwork::mountChemicals);
+            return mount(host, id, StorageKind.CHEMICAL, capacity, typeLimit, priority, rack, supply, RackNetwork::mountChemicals);
         }
-        return mount(host, id, StorageKind.ITEM, capacity, typeLimit, priority, rack, RackNetwork::mountItems);
+        return mount(host, id, StorageKind.ITEM, capacity, typeLimit, priority, rack, supply, RackNetwork::mountItems);
     }
 
+    @SuppressWarnings("unchecked")
     private <K> StorageRegistry.Status mount(NetworkHost<RackNetwork> host, UUID id, StorageKind<K> kind, long capacity,
-                                             int typeLimit, int priority, BlockPos rack, MountFn<K> mountFn) {
+                                             int typeLimit, int priority, BlockPos rack, Object supply, MountFn<K> mountFn) {
         StorageRegistry.CheckOut<K> out = registry.checkOut(id, kind, host.id());
         if (out.status() != StorageRegistry.Status.OK) {
             return out.status();
@@ -206,7 +208,8 @@ public final class RuntimeService {
         Map<K, Long> start = out.contents();
         BlockPos at = rack == null ? null : rack.immutable();
         runtime.post(host, s -> {
-            StorageUnit<K> unit = StorageUnit.restore(id, capacity, typeLimit, start);
+            StorageUnit<K> unit = supply != null ? StorageUnit.infinite(id, (K) supply)
+                    : StorageUnit.restore(id, capacity, typeLimit, start);
             if (!mountFn.mount(s, unit, priority, at)) {
                 // Cannot happen while check-out is exclusive; hand it straight back if it does.
                 checkIns.add(new CheckIn(id, s.id(), start));

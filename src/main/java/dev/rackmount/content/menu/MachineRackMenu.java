@@ -44,7 +44,9 @@ public final class MachineRackMenu extends AbstractContainerMenu {
     private static final int DATA_TANK_LOW = 6;
     private static final int DATA_TANK_HIGH = 7;
     private static final int DATA_TANK_FILL = 8; // 0..1000 of the configured tank
-    private static final int DATA_COUNT = 9;
+    private static final int DATA_FLUID = 9; // fluid tank: fluid raw id + 1, amount low, high, fill (4 slots)
+    private static final int DATA_FLUID_OUT = 13; // fluid output tank, the same 4 slots
+    private static final int DATA_COUNT = 17;
     /** "No item" in the 16-bit selected-output data slot. */
     private static final int NONE = 0xFFFF;
 
@@ -70,7 +72,13 @@ public final class MachineRackMenu extends AbstractContainerMenu {
                     case DATA_TANK_HIGH -> ((int) Math.min(Integer.MAX_VALUE, rack.tankAmount()) >>> 16) & 0xFFFF;
                     case DATA_TANK_FILL -> (int) Math.min(1000, rack.tankAmount() * 1000
                             / Math.max(1, dev.rackmount.config.RackmountConfig.MACHINE_CHEMICAL_TANK_MB.get()));
-                    default -> 0;
+                    default -> index >= DATA_FLUID_OUT
+                            ? fluidData(index - DATA_FLUID_OUT, rack.fluidOutKey(), rack.fluidOutAmount(),
+                                    dev.rackmount.config.RackmountConfig.MACHINE_FLUID_OUTPUT_MB.get())
+                            : index >= DATA_FLUID
+                            ? fluidData(index - DATA_FLUID, rack.fluidKey(), rack.fluidAmount(),
+                                    dev.rackmount.config.RackmountConfig.MACHINE_FLUID_TANK_MB.get())
+                            : 0;
                 };
             }
 
@@ -142,6 +150,34 @@ public final class MachineRackMenu extends AbstractContainerMenu {
 
     public boolean autoSleep() {
         return data.get(DATA_AUTO_SLEEP) != 0;
+    }
+
+    /** Server: one of a fluid tank's 4 data slots (fluid id + 1, amount low, amount high, fill 0..1000). */
+    private static int fluidData(int part, java.util.Optional<dev.rackmount.storage.FluidKey> key, long amount, int capacity) {
+        int clamped = (int) Math.min(Integer.MAX_VALUE, amount);
+        return switch (part) {
+            case 0 -> key.map(k -> BuiltInRegistries.FLUID.getId(k.fluid()) + 1).orElse(0) & NONE;
+            case 1 -> clamped & 0xFFFF;
+            case 2 -> (clamped >>> 16) & 0xFFFF;
+            case 3 -> (int) Math.min(1000, amount * 1000 / Math.max(1, capacity));
+            default -> 0;
+        };
+    }
+
+    /** The fluid in the fluid tank ({@code out}: the output tank), if any. */
+    public java.util.Optional<net.minecraft.world.level.material.Fluid> fluid(boolean out) {
+        int id = data.get(out ? DATA_FLUID_OUT : DATA_FLUID) & NONE;
+        return id == 0 ? java.util.Optional.empty() : java.util.Optional.of(BuiltInRegistries.FLUID.byId(id - 1));
+    }
+
+    public int fluidAmount(boolean out) {
+        int base = out ? DATA_FLUID_OUT : DATA_FLUID;
+        return (data.get(base + 1) & 0xFFFF) | ((data.get(base + 2) & 0xFFFF) << 16);
+    }
+
+    /** 0..1 of the configured fluid tank ({@code out}: the output tank). */
+    public float fluidFill(boolean out) {
+        return Math.clamp(data.get((out ? DATA_FLUID_OUT : DATA_FLUID) + 3) / 1000f, 0f, 1f);
     }
 
     /** The chemical in the tank, if any. */

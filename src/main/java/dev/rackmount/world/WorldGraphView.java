@@ -44,7 +44,7 @@ final class WorldGraphView implements GraphView<BlockPos> {
         }
         BlockState state = level.getBlockState(pos);
         if (state.getBlock() instanceof NetworkBlock block) {
-            return NODES.get(block.nodeKind()).get(block.nodeColor(state));
+            return NODES.get(block.nodeKind(state)).get(block.nodeColor(state));
         }
         return null;
     }

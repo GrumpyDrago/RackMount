@@ -15,7 +15,7 @@ import dev.emi.emi.api.stack.Comparison;
 import dev.emi.emi.api.stack.EmiIngredient;
 import dev.emi.emi.api.stack.EmiStack;
 import dev.emi.emi.api.stack.EmiStackInteraction;
-import dev.rackmount.client.InterfaceRackScreen;
+import dev.rackmount.client.InterfaceAdapterScreen;
 import dev.rackmount.client.RecipeTransfer;
 import dev.rackmount.client.TerminalScreen;
 import dev.rackmount.content.RackmountDataComponents;
@@ -53,7 +53,7 @@ public final class RackmountEmiPlugin implements EmiPlugin {
                 .map(h -> stackOf(h.ingredient())).filter(s -> !s.isEmpty())
                 .map(EmiStackInteraction::new).orElse(EmiStackInteraction.EMPTY));
         registry.addDragDropHandler(TerminalScreen.class, new Ghosts<>());
-        registry.addDragDropHandler(InterfaceRackScreen.class, new Ghosts<>());
+        registry.addDragDropHandler(InterfaceAdapterScreen.class, new Ghosts<>());
         // Each Machine Server type is its own entry.
         registry.setDefaultComparison(EmiStack.of(RackmountItems.MACHINE_SERVER.get()),
                 Comparison.compareData(s -> s.get(RackmountDataComponents.SERVER_TYPE.get())));

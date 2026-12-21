@@ -3,7 +3,8 @@ package dev.rackmount.world;
 import com.mojang.logging.LogUtils;
 import dev.rackmount.config.RackmountConfig;
 import dev.rackmount.content.block.RackStatus;
-import dev.rackmount.content.blockentity.InterfaceRackBlockEntity;
+import dev.rackmount.content.blockentity.CableBlockEntity;
+import dev.rackmount.content.blockentity.InterfaceAdapter;
 import dev.rackmount.core.network.NodeKind;
 import dev.rackmount.storage.ChemicalBridge;
 import dev.rackmount.storage.ChemicalKey;
@@ -21,7 +22,6 @@ import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Block;
-import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.capabilities.Capabilities;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
@@ -30,8 +30,9 @@ import net.neoforged.neoforge.items.ItemHandlerHelper;
 import org.slf4j.Logger;
 
 /**
- * The main-thread half of a network's Interface Racks (DESIGN.md §14.3). Main thread only
- * (CLAUDE.md rule 1); the racks themselves never tick (rule 4).
+ * The main-thread half of a network's Interface Adapters (DESIGN.md §14.3). Main thread only
+ * (CLAUDE.md rule 1); the adapters and their cables never tick (rule 4). Each adapter is known by its
+ * cable's position and its side ({@link Side}).
  *
  * <ul>
  * <li><b>Import:</b> a rack's buffer is taken out whole and sent to the network, which stores what
@@ -54,6 +55,10 @@ public final class InterfaceWork {
 
     private static final Logger LOGGER = LogUtils.getLogger();
 
+    /** One adapter: the cable it sits on and its side. */
+    record Side(BlockPos pos, Direction face) {
+    }
+
     /** Test hook: runs on the main thread just before exported things go into the target. */
     public static volatile Consumer<BlockPos> beforeDeliver;
 
@@ -72,22 +77,23 @@ public final class InterfaceWork {
     }
 
     private final NetworkManager.Running running;
-    private final Map<BlockPos, State> racks = new LinkedHashMap<>();
+    private final Map<Side, State> racks = new LinkedHashMap<>();
     boolean topologyChanged = true;
 
     InterfaceWork(NetworkManager.Running running) {
         this.running = running;
     }
 
-    /** The rack's settings changed: export again on the next tick. */
+    /** Settings of an adapter on the cable at {@code pos} changed: export again on the next tick. */
     void changed(BlockPos pos) {
-        State st = racks.get(pos);
-        if (st != null) {
-            st.interval = -1;
-            st.nextExport = 0;
-            st.importInterval = -1;
-            st.nextImport = 0;
-        }
+        racks.forEach((side, st) -> {
+            if (side.pos().equals(pos)) {
+                st.interval = -1;
+                st.nextExport = 0;
+                st.importInterval = -1;
+                st.nextImport = 0;
+            }
+        });
     }
 
     /** Imports and exports in transit (tests, diagnostics). */
@@ -104,17 +110,22 @@ public final class InterfaceWork {
     void tick(ServerLevel level, RuntimeService service, long now) {
         if (topologyChanged) {
             topologyChanged = false;
-            Set<BlockPos> present = new HashSet<>();
+            Set<Side> present = new HashSet<>();
             for (BlockPos pos : running.topology.positions(NodeKind.RACK)) {
-                if (LoadedBlocks.blockEntity(level, pos) instanceof InterfaceRackBlockEntity) {
-                    present.add(pos);
-                    racks.computeIfAbsent(pos, p -> new State());
+                if (LoadedBlocks.blockEntity(level, pos) instanceof CableBlockEntity cable) {
+                    for (InterfaceAdapter a : cable.adapters()) {
+                        Side side = new Side(pos, a.facing());
+                        present.add(side);
+                        racks.computeIfAbsent(side, p -> new State());
+                    }
                 }
             }
             racks.keySet().retainAll(present);
         }
-        racks.forEach((pos, st) -> {
-            if (!(LoadedBlocks.blockEntity(level, pos) instanceof InterfaceRackBlockEntity rack) || !online(level, pos)) {
+        racks.forEach((side, st) -> {
+            BlockPos pos = side.pos();
+            InterfaceAdapter rack = adapter(level, side);
+            if (rack == null || rack.host().status() != RackStatus.ONLINE) {
                 return;
             }
             if (!st.importing && now >= st.nextImport && rack.hasImports()) {
@@ -126,14 +137,15 @@ public final class InterfaceWork {
         });
     }
 
-    private static boolean online(ServerLevel level, BlockPos pos) {
-        BlockState state = LoadedBlocks.blockState(level, pos);
-        return state.hasProperty(RackStatus.PROPERTY) && state.getValue(RackStatus.PROPERTY) == RackStatus.ONLINE;
+    /** The adapter, if its cable is loaded and still carries it (never loads a chunk, §4). */
+    static InterfaceAdapter adapter(ServerLevel level, Side side) {
+        return LoadedBlocks.blockEntity(level, side.pos()) instanceof CableBlockEntity cable ? cable.adapter(side.face()) : null;
     }
 
     // ---- import --------------------------------------------------------------------------------------
 
-    private void importFrom(ServerLevel level, RuntimeService service, BlockPos pos, InterfaceRackBlockEntity rack, State st) {
+    private void importFrom(ServerLevel level, RuntimeService service, BlockPos pos, InterfaceAdapter rack, State st) {
+        Side side = new Side(pos, rack.facing());
         Map<ItemKey, Long> items = new LinkedHashMap<>();
         for (ItemStack s : rack.takeItems()) {
             items.merge(ItemKey.of(s), (long) s.getCount(), Long::sum);
@@ -143,11 +155,11 @@ public final class InterfaceWork {
         service.transfer(running.host, in::storeInto, left -> {
             st.importing = false;
             backOffImport(st, level.getGameTime(), left.total() < in.total());
-            toBuffer(level, pos, left);
+            toBuffer(level, side, left);
         }, () -> {
             st.importing = false;
             backOffImport(st, level.getGameTime(), false);
-            toBuffer(level, pos, in);
+            toBuffer(level, side, in);
         });
     }
 
@@ -165,7 +177,7 @@ public final class InterfaceWork {
 
     // ---- export --------------------------------------------------------------------------------------
 
-    private void export(ServerLevel level, RuntimeService service, BlockPos pos, InterfaceRackBlockEntity rack,
+    private void export(ServerLevel level, RuntimeService service, BlockPos pos, InterfaceAdapter rack,
                         State st, long now) {
         Direction face = rack.facing();
         BlockPos target = pos.relative(face);
@@ -177,8 +189,8 @@ public final class InterfaceWork {
         IFluidHandler fluids = level.getCapability(Capabilities.FluidHandler.BLOCK, target, face.getOpposite());
         ChemicalBridge.Handler chemicals = null;
         List<Plan> plans = new ArrayList<>();
-        for (int i = 0; i < InterfaceRackBlockEntity.STOCK_SLOTS; i++) {
-            InterfaceRackBlockEntity.Stock s = rack.stock(i);
+        for (int i = 0; i < InterfaceAdapter.STOCK_SLOTS; i++) {
+            InterfaceAdapter.Stock s = rack.stock(i);
             s.itemKey().ifPresent(key -> {
                 if (items == null) {
                     return;
@@ -297,7 +309,7 @@ public final class InterfaceWork {
         }
         Transit back = new Transit(backItems, backFluids, backChemicals);
         if (!back.isEmpty()) {
-            toStorage(level, service, pos, back);
+            toStorage(level, service, new Side(pos, face), back);
         }
         schedule(st, level.getGameTime(), moved > 0);
     }
@@ -333,18 +345,18 @@ public final class InterfaceWork {
 
     // ---- returns -------------------------------------------------------------------------------------
 
-    /** Exported things the target refused: back into storage, else into the rack's buffer. */
-    private void toStorage(ServerLevel level, RuntimeService service, BlockPos pos, Transit back) {
-        service.transfer(running.host, back::storeInto, left -> toBuffer(level, pos, left), () -> toBuffer(level, pos, back));
+    /** Exported things the target refused: back into storage, else into the adapter's buffer. */
+    private void toStorage(ServerLevel level, RuntimeService service, Side side, Transit back) {
+        service.transfer(running.host, back::storeInto, left -> toBuffer(level, side, left), () -> toBuffer(level, side, back));
     }
 
     /**
-     * Into the rack's buffer (past its size if need be), or dropped where it stood if the rack is
-     * gone. Fluids and chemicals without a rack cannot be dropped: they are logged as lost.
+     * Into the adapter's buffer (past its size if need be), or dropped where it stood if the adapter
+     * is gone. Fluids and chemicals without an adapter cannot be dropped: they are logged as lost.
      */
-    static void toBuffer(ServerLevel level, BlockPos pos, Transit t) {
-        InterfaceRackBlockEntity rack = LoadedBlocks.blockEntity(level, pos) instanceof InterfaceRackBlockEntity r
-                ? r : null;
+    static void toBuffer(ServerLevel level, Side side, Transit t) {
+        BlockPos pos = side.pos();
+        InterfaceAdapter rack = adapter(level, side);
         t.items().forEach((key, count) -> {
             long left = count;
             int max = key.toStack(1).getMaxStackSize();
@@ -363,14 +375,14 @@ public final class InterfaceWork {
             if (rack != null) {
                 rack.giveBackFluid(key, amount);
             } else {
-                LOGGER.warn("Interface Rack at {} is gone: {} mB of {} could not be put anywhere", pos, amount, key);
+                LOGGER.warn("Interface Adapter at {} {} is gone: {} mB of {} could not be put anywhere", pos, side.face(), amount, key);
             }
         });
         t.chemicals().forEach((key, amount) -> {
             if (rack != null) {
                 rack.giveBackChemical(key, amount);
             } else {
-                LOGGER.warn("Interface Rack at {} is gone: {} mB of chemical {} could not be put anywhere", pos, amount, key);
+                LOGGER.warn("Interface Adapter at {} {} is gone: {} mB of chemical {} could not be put anywhere", pos, side.face(), amount, key);
             }
         });
     }

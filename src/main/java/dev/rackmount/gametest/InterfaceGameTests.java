@@ -3,9 +3,10 @@ package dev.rackmount.gametest;
 import dev.rackmount.Rackmount;
 import dev.rackmount.content.RackmountBlocks;
 import dev.rackmount.content.RackmountItems;
-import dev.rackmount.content.block.InterfaceRackBlock;
-import dev.rackmount.content.blockentity.InterfaceRackBlockEntity;
-import dev.rackmount.content.blockentity.InterfaceRackBlockEntity.Stock;
+import dev.rackmount.content.block.CableBlock;
+import dev.rackmount.content.blockentity.CableBlockEntity;
+import dev.rackmount.content.blockentity.InterfaceAdapter;
+import dev.rackmount.content.blockentity.InterfaceAdapter.Stock;
 import dev.rackmount.content.blockentity.ServerSlotState;
 import dev.rackmount.content.blockentity.StorageRackBlockEntity;
 import dev.rackmount.core.storage.NetworkStorage;
@@ -45,10 +46,11 @@ import net.neoforged.neoforge.items.IItemHandler;
 /**
  * Phase 7 acceptance tests (DESIGN.md §15): hopper → Interface → storage; storage → Interface →
  * chest; a failed insert rolls back. Plus fluids, an import that waits for storage, saving the
- * rack, and a dupe test of every Interface path (CLAUDE.md rule 5).
+ * adapters, adapters as parts of the cable, and a dupe test of every Interface path (CLAUDE.md rule 5).
  *
- * <p>Layout: Controller, Storage Rack, Interface Rack in a row going east; the Interface faces east
- * into the target at x = 4; a hopper above it feeds it.
+ * <p>Layout: Controller, Storage Rack and a cable in a row going east. The cable carries two
+ * Interface Adapters: one on its east side exports into the target at x = 4, one on its top imports
+ * from a hopper above it (an adapter works only with the block it faces).
  */
 @GameTestHolder(Rackmount.MOD_ID)
 @PrefixGameTestTemplate(false)
@@ -76,18 +78,23 @@ public final class InterfaceGameTests {
         }
     }
 
+    /** A cable with two adapters: east exports to the target, up imports from the hopper. */
     private static void placeInterface(GameTestHelper h) {
-        BlockState state = RackmountBlocks.INTERFACE_RACK.get().defaultBlockState()
-                .setValue(InterfaceRackBlock.FACING, Direction.EAST);
-        h.setBlock(INTERFACE, state);
+        Adapters.place(h, INTERFACE, Direction.EAST, Direction.UP);
     }
 
     private static StorageRackBlockEntity storage(GameTestHelper h) {
         return h.getBlockEntity(STORAGE);
     }
 
-    private static InterfaceRackBlockEntity iface(GameTestHelper h) {
-        return h.getBlockEntity(INTERFACE);
+    /** The exporting adapter (faces the target). */
+    private static InterfaceAdapter iface(GameTestHelper h) {
+        return Adapters.get(h, INTERFACE, Direction.EAST);
+    }
+
+    /** The importing adapter (faces the hopper above). */
+    private static InterfaceAdapter importer(GameTestHelper h) {
+        return Adapters.get(h, INTERFACE, Direction.UP);
     }
 
     private static void ready(GameTestHelper h) {
@@ -95,8 +102,7 @@ public final class InterfaceGameTests {
                 "network not online yet");
         h.assertTrue(storage(h).slotState(0) == ServerSlotState.MOUNTED, "item server not mounted");
         h.assertTrue(storage(h).slotState(1) == ServerSlotState.MOUNTED, "fluid server not mounted");
-        h.assertBlockProperty(INTERFACE, dev.rackmount.content.block.RackStatus.PROPERTY,
-                dev.rackmount.content.block.RackStatus.ONLINE);
+        Adapters.assertOnline(h, INTERFACE);
     }
 
     private static ItemKey key(Item item) {
@@ -173,7 +179,7 @@ public final class InterfaceGameTests {
                 .thenWaitUntil(() -> expectStored(h, probe, Items.COBBLESTONE, 20))
                 .thenExecute(() -> {
                     h.assertTrue(((Container) h.getBlockEntity(HOPPER)).isEmpty(), "hopper not empty");
-                    h.assertFalse(iface(h).hasImports(), "buffer not empty");
+                    h.assertFalse(importer(h).hasImports(), "buffer not empty");
                 })
                 .thenSucceed();
     }
@@ -260,8 +266,7 @@ public final class InterfaceGameTests {
         build(h, false);
         StorageGameTests.Probe<Long> probe = new StorageGameTests.Probe<>();
         h.startSequence()
-                .thenWaitUntil(() -> h.assertBlockProperty(INTERFACE, dev.rackmount.content.block.RackStatus.PROPERTY,
-                        dev.rackmount.content.block.RackStatus.ONLINE))
+                .thenWaitUntil(() -> Adapters.assertOnline(h, INTERFACE))
                 .thenExecute(() -> {
                     h.setBlock(HOPPER, Blocks.HOPPER);
                     Container hopper = (Container) h.getBlockEntity(HOPPER);
@@ -270,14 +275,14 @@ public final class InterfaceGameTests {
                 .thenIdle(200)
                 .thenWaitUntil(() -> quiet(h))
                 .thenExecute(() -> {
-                    int buffered = count(iface(h).bufferView(), Items.COBBLESTONE);
+                    int buffered = count(importer(h).bufferView(), Items.COBBLESTONE);
                     h.assertTrue(buffered > 0, "nothing buffered");
                     int inHopper = count((Container) h.getBlockEntity(HOPPER), Items.COBBLESTONE);
                     h.assertTrue(buffered + inHopper == 20, "items lost or doubled: " + buffered + " + " + inHopper);
                     storage(h).slots().setItem(0, new ItemStack(RackmountItems.STORAGE_SERVERS.get(0).get()));
                 })
                 .thenWaitUntil(() -> expectStored(h, probe, Items.COBBLESTONE, 20))
-                .thenExecute(() -> h.assertFalse(iface(h).hasImports(), "buffer not empty"))
+                .thenExecute(() -> h.assertFalse(importer(h).hasImports(), "buffer not empty"))
                 .thenSucceed();
     }
 
@@ -308,12 +313,77 @@ public final class InterfaceGameTests {
                 .thenSucceed();
     }
 
+    // ---- adapters are parts of the cable (DESIGN.md §3.1) -----------------------------------------
+
+    /**
+     * Two adapters on one cable: the cable is a rack using a port per adapter; a hit on a plate finds
+     * its adapter; taking one off leaves the other working and drops it as an item; taking the last
+     * off leaves plain cable (no block entity); a dye recolors the cable with its adapters and their
+     * settings.
+     */
+    @GameTest(template = "empty", batch = "interface7", timeoutTicks = 400)
+    public static void adaptersArePartsOfTheCable(GameTestHelper h) {
+        build(h, true);
+        h.setBlock(TARGET, Blocks.CHEST);
+        BlockPos abs = h.absolutePos(INTERFACE);
+        int perAdapter = dev.rackmount.config.RackmountConfig.INTERFACE_ADAPTER_PORTS.get();
+        h.startSequence()
+                .thenWaitUntil(() -> ready(h))
+                .thenExecute(() -> {
+                    CableBlockEntity cable = iface(h).host();
+                    h.assertTrue(cable.ports() == 2 * perAdapter, "ports " + cable.ports());
+                    var state = h.getLevel().getBlockState(abs);
+                    h.assertTrue(CableBlock.adapterAt(state, abs, abs.getCenter().add(0.49, 0, 0)) == Direction.EAST,
+                            "the east plate was not found");
+                    h.assertTrue(CableBlock.adapterAt(state, abs, abs.getCenter().add(0, 0.49, 0)) == Direction.UP,
+                            "the top plate was not found");
+                    h.assertTrue(CableBlock.adapterAt(state, abs, abs.getCenter()) == null, "the core is not an adapter");
+                    iface(h).setStock(0, new Stock(new ItemStack(Items.IRON_INGOT), 5, false, false));
+                    CableBlock.removeAdapter(h.getLevel(), abs, Direction.UP, false);
+                })
+                .thenExecute(() -> {
+                    h.assertTrue(Adapters.find(h, INTERFACE, Direction.UP) == null, "the top adapter is still there");
+                    h.assertTrue(droppedAdapters(h) == 1, "dropped adapters: " + droppedAdapters(h));
+                    store(h, Items.IRON_INGOT, 10);
+                })
+                .thenWaitUntil(() -> expectChest(h, Items.IRON_INGOT, 5)) // the other one still exports
+                .thenExecute(() -> {
+                    // A dye recolors the cable; its adapter and settings come along.
+                    var player = h.makeMockPlayer(net.minecraft.world.level.GameType.SURVIVAL);
+                    ItemStack dye = new ItemStack(Items.RED_DYE);
+                    player.setItemInHand(net.minecraft.world.InteractionHand.MAIN_HAND, dye);
+                    var hit = new net.minecraft.world.phys.BlockHitResult(abs.getCenter(), Direction.NORTH, abs, false);
+                    h.getLevel().getBlockState(abs).useItemOn(dye, h.getLevel(), player,
+                            net.minecraft.world.InteractionHand.MAIN_HAND, hit);
+                })
+                .thenExecute(() -> {
+                    h.assertTrue(h.getLevel().getBlockState(abs).getBlock() == RackmountBlocks.cable(dev.rackmount.core.network.NodeColor.RED),
+                            "not recolored: " + h.getLevel().getBlockState(abs));
+                    Stock kept = iface(h).stock(0);
+                    h.assertTrue(kept.filter().is(Items.IRON_INGOT) && kept.amount() == 5, "settings lost: " + kept);
+                    h.assertTrue(droppedAdapters(h) == 1, "a recolor dropped an adapter");
+                    CableBlock.removeAdapter(h.getLevel(), abs, Direction.EAST, false);
+                })
+                .thenExecute(() -> {
+                    h.assertTrue(h.getLevel().getBlockState(abs).getBlock() instanceof CableBlock, "the cable went with its adapters");
+                    h.assertTrue(h.getLevel().getBlockEntity(abs) == null, "plain cable kept a block entity");
+                    h.assertTrue(droppedAdapters(h) == 2, "dropped adapters: " + droppedAdapters(h));
+                })
+                .thenSucceed();
+    }
+
+    private static int droppedAdapters(GameTestHelper h) {
+        AABB box = new AABB(h.absolutePos(new BlockPos(-2, -1, -2)).getCenter(), h.absolutePos(new BlockPos(10, 6, 10)).getCenter());
+        return h.getLevel().getEntitiesOfClass(ItemEntity.class, box).stream()
+                .filter(e -> e.getItem().is(RackmountItems.INTERFACE_ADAPTER.get())).mapToInt(e -> e.getItem().getCount()).sum();
+    }
+
     // ---- saving ----------------------------------------------------------------------------------
 
     @GameTest(template = "empty", batch = "interface7")
     public static void bufferAndSettingsAreSaved(GameTestHelper h) {
         placeInterface(h); // no network: nothing flushes the buffer
-        InterfaceRackBlockEntity rack = iface(h);
+        InterfaceAdapter rack = iface(h);
         IItemHandler in = rack.itemHandler();
         in.insertItem(0, new ItemStack(Items.DIAMOND, 7), false);
         rack.giveBack(new ItemStack(Items.COBBLESTONE, 64));
@@ -326,11 +396,14 @@ public final class InterfaceGameTests {
         rack.setStock(3, new Stock(new ItemStack(Items.IRON_INGOT), 42, true, false));
         rack.setStock(4, new Stock(new ItemStack(Items.LAVA_BUCKET), 500, false, true));
         var registries = h.getLevel().registryAccess();
-        CompoundTag tag = rack.saveWithFullMetadata(registries);
-        BlockEntity loaded = BlockEntity.loadStatic(rack.getBlockPos(), rack.getBlockState(), tag, registries);
-        if (!(loaded instanceof InterfaceRackBlockEntity copy)) {
+        CompoundTag tag = rack.host().saveWithFullMetadata(registries);
+        BlockEntity loaded = BlockEntity.loadStatic(rack.host().getBlockPos(), rack.host().getBlockState(), tag, registries);
+        if (!(loaded instanceof CableBlockEntity cable) || cable.adapter(Direction.EAST) == null) {
             throw new GameTestAssertException("did not load");
         }
+        InterfaceAdapter copy = cable.adapter(Direction.EAST);
+        h.assertTrue(cable.adapter(Direction.UP) != null && !cable.adapter(Direction.UP).hasImports(),
+                "the other adapter changed");
         List<ItemStack> items = copy.takeItems();
         long diamonds = items.stream().filter(s -> s.is(Items.DIAMOND)).mapToInt(ItemStack::getCount).sum();
         long stone = items.stream().filter(s -> s.is(Items.STONE)).mapToInt(ItemStack::getCount).sum();
@@ -350,9 +423,9 @@ public final class InterfaceGameTests {
 
     /**
      * For 600 ticks a "player" keeps taking items out of the chest, feeding them back in through
-     * the import side, changing the stock amount, and now and then breaks the Interface Rack
-     * (picking up its drops) and places it again. At the end, storage + chest + held + buffer +
-     * dropped items equal what there was at the start.
+     * the importing adapter, changing the stock amount, and now and then breaks the whole cable or
+     * only the importing adapter (picking up the drops) and places it again. At the end, storage +
+     * chest + held + buffer + dropped items equal what there was at the start.
      */
     @GameTest(template = "empty", batch = "interface7", timeoutTicks = 1600)
     public static void noDupeThroughInterface(GameTestHelper h) {
@@ -376,24 +449,31 @@ public final class InterfaceGameTests {
                     held[0] += c.removeItem(slot, 1 + random.nextInt(c.getItem(slot).getCount())).getCount();
                 }
             } else if (roll < 60) { // feed some back through the import side
-                if (held[0] > 0 && h.getLevel().getBlockEntity(h.absolutePos(INTERFACE)) instanceof InterfaceRackBlockEntity r) {
+                InterfaceAdapter r = Adapters.find(h, INTERFACE, Direction.UP);
+                if (held[0] > 0 && r != null) {
                     int n = Math.min(held[0], 1 + random.nextInt(64));
-                    ItemStack left = r.itemHandler().insertItem(random.nextInt(InterfaceRackBlockEntity.BUFFER_SLOTS),
+                    ItemStack left = r.itemHandler().insertItem(random.nextInt(InterfaceAdapter.BUFFER_SLOTS),
                             new ItemStack(Items.COBBLESTONE, n), false);
                     held[0] -= n - left.getCount();
                 }
             } else if (roll < 75) { // change the stock
-                if (h.getLevel().getBlockEntity(h.absolutePos(INTERFACE)) instanceof InterfaceRackBlockEntity r) {
+                InterfaceAdapter r = Adapters.find(h, INTERFACE, Direction.EAST);
+                if (r != null) {
                     r.setStock(0, new Stock(new ItemStack(Items.COBBLESTONE), random.nextInt(200), random.nextInt(4) == 0, false));
                 }
-            } else if (roll < 77) { // break it and pick up the drops, or place it again
-                if (h.getLevel().getBlockEntity(h.absolutePos(INTERFACE)) instanceof InterfaceRackBlockEntity r) {
+            } else if (roll < 77) { // break the cable or just the adapter and pick up the drops, or place it again
+                InterfaceAdapter r = Adapters.find(h, INTERFACE, Direction.UP);
+                if (r != null) {
                     // Fill its buffer first (imports leave only next tick), so breaking it has to drop them.
-                    for (int i = 0; i < InterfaceRackBlockEntity.BUFFER_SLOTS && held[0] > 0; i++) {
+                    for (int i = 0; i < InterfaceAdapter.BUFFER_SLOTS && held[0] > 0; i++) {
                         int n = Math.min(held[0], 16);
                         held[0] -= n - r.itemHandler().insertItem(i, new ItemStack(Items.COBBLESTONE, n), false).getCount();
                     }
-                    h.getLevel().destroyBlock(h.absolutePos(INTERFACE), true);
+                    if (random.nextBoolean()) {
+                        h.getLevel().destroyBlock(h.absolutePos(INTERFACE), true);
+                    } else {
+                        CableBlock.removeAdapter(h.getLevel(), h.absolutePos(INTERFACE), Direction.UP, false);
+                    }
                     held[0] += pickUp(h);
                 } else {
                     placeInterface(h);
@@ -408,16 +488,14 @@ public final class InterfaceGameTests {
                 .thenIdle(600)
                 .thenExecute(() -> {
                     running[0] = false;
-                    if (!(h.getLevel().getBlockEntity(h.absolutePos(INTERFACE)) instanceof InterfaceRackBlockEntity)) {
-                        placeInterface(h);
-                    }
+                    placeInterface(h); // whatever is missing
                     iface(h).setStock(0, Stock.EMPTY);
                 })
                 .thenWaitUntil(() -> quiet(h))
                 .thenIdle(5)
                 .thenWaitUntil(() -> {
                     quiet(h);
-                    h.assertFalse(iface(h).hasImports(), "buffer not empty yet");
+                    h.assertFalse(iface(h).hasImports() || importer(h).hasImports(), "buffer not empty yet");
                 })
                 .thenWaitUntil(() -> probe.expect(h, CONTROLLER,
                         net -> net.accessibleItems().map(s -> s.available(key(Items.COBBLESTONE))).orElse(-1L),
@@ -445,7 +523,7 @@ public final class InterfaceGameTests {
             if (e.getItem().is(Items.COBBLESTONE)) {
                 n += e.getItem().getCount();
             }
-            if (e.getItem().is(Items.COBBLESTONE) || e.getItem().is(RackmountItems.INTERFACE_RACK.get())) {
+            if (e.getItem().is(Items.COBBLESTONE) || e.getItem().is(RackmountItems.INTERFACE_ADAPTER.get()) || e.getItem().is(RackmountItems.CABLES.get(dev.rackmount.core.network.NodeColor.NONE).get())) {
                 e.discard();
             }
         }
@@ -468,7 +546,7 @@ public final class InterfaceGameTests {
     }
 
     /**
-     * An Interface Rack six chunks from the Controller (outside every chunk the test keeps loaded):
+     * An Interface Adapter six chunks from the Controller (outside every chunk the test keeps loaded):
      * once its chunk unloads, the network treats it as absent and never loads it again. Found in the
      * debug pass: per-tick lookups added a load ticket each tick, so such a chunk never unloaded.
      */
@@ -492,14 +570,13 @@ public final class InterfaceGameTests {
         for (int x = 2; x < far.getX(); x++) {
             h.setBlock(new BlockPos(x, 1, 1), RackmountBlocks.cable(dev.rackmount.core.network.NodeColor.NONE));
         }
-        h.setBlock(far, RackmountBlocks.INTERFACE_RACK.get().defaultBlockState().setValue(InterfaceRackBlock.FACING, Direction.EAST));
+        Adapters.place(h, far, Direction.EAST);
         RuntimeGameTests.powerEachTick(h, CONTROLLER);
         BlockPos farAbs = h.absolutePos(far);
         long farChunk = new net.minecraft.world.level.ChunkPos(farAbs).toLong();
         int[] loadsBefore = {0};
         h.startSequence()
-                .thenWaitUntil(() -> h.assertBlockProperty(far, dev.rackmount.content.block.RackStatus.PROPERTY,
-                        dev.rackmount.content.block.RackStatus.ONLINE))
+                .thenWaitUntil(() -> Adapters.assertOnline(h, far))
                 .thenExecute(() -> added.forEach(c -> h.getLevel().setChunkForced(c.x, c.z, false)))
                 .thenWaitUntil(() -> h.assertFalse(h.getLevel().isLoaded(farAbs), "the far rack's chunk is still loaded"))
                 .thenExecute(() -> loadsBefore[0] = CHUNK_LOADS.getOrDefault(farChunk, 0))

@@ -16,10 +16,29 @@
     },
     {
       "when": {
+        "north": "adapter"
+      },
+      "apply": {
+        "model": "rackmount:block/interface_adapter",
+        "uvlock": false
+      }
+    },
+    {
+      "when": {
         "east": "true"
       },
       "apply": {
         "model": "rackmount:block/cable_arm",
+        "uvlock": false,
+        "y": 90
+      }
+    },
+    {
+      "when": {
+        "east": "adapter"
+      },
+      "apply": {
+        "model": "rackmount:block/interface_adapter",
         "uvlock": false,
         "y": 90
       }
@@ -36,10 +55,30 @@
     },
     {
       "when": {
+        "south": "adapter"
+      },
+      "apply": {
+        "model": "rackmount:block/interface_adapter",
+        "uvlock": false,
+        "y": 180
+      }
+    },
+    {
+      "when": {
         "west": "true"
       },
       "apply": {
         "model": "rackmount:block/cable_arm",
+        "uvlock": false,
+        "y": 270
+      }
+    },
+    {
+      "when": {
+        "west": "adapter"
+      },
+      "apply": {
+        "model": "rackmount:block/interface_adapter",
         "uvlock": false,
         "y": 270
       }
@@ -56,10 +95,30 @@
     },
     {
       "when": {
+        "up": "adapter"
+      },
+      "apply": {
+        "model": "rackmount:block/interface_adapter",
+        "uvlock": false,
+        "x": 270
+      }
+    },
+    {
+      "when": {
         "down": "true"
       },
       "apply": {
         "model": "rackmount:block/cable_arm",
+        "uvlock": false,
+        "x": 90
+      }
+    },
+    {
+      "when": {
+        "down": "adapter"
+      },
+      "apply": {
+        "model": "rackmount:block/interface_adapter",
         "uvlock": false,
         "x": 90
       }

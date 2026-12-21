@@ -8,7 +8,7 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 
 /**
- * Client → server: the settings of one Interface Rack export slot (its filter is set by clicking
+ * Client → server: the settings of one Interface Adapter export slot (its filter is set by clicking
  * the slot with an item). {@code amount} is items or mB.
  */
 public record InterfaceStockPayload(int containerId, int slot, int amount, boolean pushAll, boolean fluid)

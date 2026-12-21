@@ -49,6 +49,9 @@ public final class Rackmount {
         if (ModList.get().isLoaded("mekanism")) {
             dev.rackmount.compat.mekanism.MekanismCompat.init(modBus); // only class-loaded with Mekanism (rule 7)
         }
+        if (ModList.get().isLoaded("computercraft")) {
+            dev.rackmount.compat.computercraft.ComputerCraftCompat.init(modBus); // only with CC: Tweaked (rule 7)
+        }
         if (FMLEnvironment.dist == Dist.CLIENT) {
             RackmountClient.register(modBus);
         }
@@ -60,10 +63,14 @@ public final class Rackmount {
         event.registerBlock(Capabilities.EnergyStorage.BLOCK,
                 (level, pos, state, blockEntity, side) -> ControllerEnergy.of(level, pos),
                 RackmountBlocks.CONTROLLER.get());
-        // Interface Rack: import from any side (DESIGN.md §14.3).
-        event.registerBlockEntity(Capabilities.ItemHandler.BLOCK, RackmountBlockEntities.INTERFACE_RACK.get(),
-                (rack, side) -> rack.itemHandler());
-        event.registerBlockEntity(Capabilities.FluidHandler.BLOCK, RackmountBlockEntities.INTERFACE_RACK.get(),
-                (rack, side) -> rack.fluidHandler());
+        // Interface Adapters: import from the block each one faces (DESIGN.md §14.3).
+        event.registerBlockEntity(Capabilities.ItemHandler.BLOCK, RackmountBlockEntities.CABLE.get(), (cable, side) -> {
+            var adapter = cable.adapter(side);
+            return adapter == null ? null : adapter.itemHandler();
+        });
+        event.registerBlockEntity(Capabilities.FluidHandler.BLOCK, RackmountBlockEntities.CABLE.get(), (cable, side) -> {
+            var adapter = cable.adapter(side);
+            return adapter == null ? null : adapter.fluidHandler();
+        });
     }
 }

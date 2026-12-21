@@ -99,7 +99,7 @@ public final class NetworkManager {
         final MachineLink<BlockPos> machineLink;
         /** Its Machine Racks: recipes, applying operations, groups (DESIGN.md §7). */
         final MachineWork machines;
-        /** Its Interface Racks: import buffers and exports (DESIGN.md §14.3). */
+        /** Its Interface Adapters: import buffers and exports (DESIGN.md §14.3). */
         final InterfaceWork interfaces = new InterfaceWork(this);
         /** Its patterns and crafting jobs (DESIGN.md §9). */
         final CraftingWork crafting = new CraftingWork(this);
@@ -389,9 +389,9 @@ public final class NetworkManager {
     }
 
     /** A Machine Rack was broken: it leaves its group and its network forgets it now. */
-    public void machineRemoved(BlockPos pos, Map<ChemicalKey, Long> tank) {
+    public void machineRemoved(BlockPos pos, Map<FluidKey, Long> fluids, Map<ChemicalKey, Long> tank) {
         requireMainThread(level);
-        storeOrLose(pos, Transit.ofFluids(Map.of(), tank), "Machine Rack");
+        storeOrLose(pos, Transit.ofFluids(fluids, tank), "Machine Rack");
         NetworkIndex.Network<BlockPos> n = index.networkAt(pos);
         if (n != null && !n.topology().controllers().isEmpty()) {
             NetworkKey key = new NetworkKey(level.dimension(), n.topology().controllers().get(0));
@@ -634,7 +634,7 @@ public final class NetworkManager {
         return Optional.ofNullable(best);
     }
 
-    /** An Interface Rack's export settings changed. */
+    /** An Interface Adapter's export settings changed ({@code pos}: its cable). */
     public void interfaceChanged(BlockPos pos) {
         requireMainThread(level);
         Running r = runningAt(pos);
@@ -644,10 +644,11 @@ public final class NetworkManager {
     }
 
     /**
-     * An Interface Rack was broken (its items already dropped): its buffered fluid goes back to the
+     * An Interface Adapter was broken (its items already dropped): its buffered fluid goes back to the
      * network if it runs; fluid cannot be dropped, so otherwise it is logged as lost.
      */
-    public void interfaceRemoved(BlockPos pos, Map<FluidKey, Long> fluids, Map<ChemicalKey, Long> chemicals) {
+    public void interfaceRemoved(BlockPos pos, net.minecraft.core.Direction face, Map<FluidKey, Long> fluids,
+                                 Map<ChemicalKey, Long> chemicals) {
         requireMainThread(level);
         Transit t = Transit.ofFluids(fluids, chemicals);
         if (t.isEmpty()) {
@@ -656,10 +657,11 @@ public final class NetworkManager {
         Running r = runningAt(pos);
         RuntimeService service = RuntimeService.current(level.getServer());
         if (r == null || service == null) {
-            LOGGER.warn("Interface Rack at {} broken outside a running network: lost {} {}", pos, t.fluids(), t.chemicals());
+            LOGGER.warn("Interface Adapter at {} {} broken outside a running network: lost {} {}", pos, face, t.fluids(),
+                    t.chemicals());
             return;
         }
-        BlockPos at = pos.immutable();
+        InterfaceWork.Side at = new InterfaceWork.Side(pos.immutable(), face);
         service.transfer(r.host, t::storeInto, left -> InterfaceWork.toBuffer(level, at, left),
                 () -> InterfaceWork.toBuffer(level, at, t));
     }
@@ -883,6 +885,10 @@ public final class NetworkManager {
     }
 
     private void setRackStatus(BlockPos pos, RackStatus status) {
+        if (LoadedBlocks.blockEntity(level, pos) instanceof dev.rackmount.content.blockentity.CableBlockEntity cable) {
+            cable.setStatus(status); // cables keep their adapters' status out of the block state
+            return;
+        }
         BlockState state = LoadedBlocks.blockState(level, pos); // never loads a chunk to show a status (§4)
         if (state.hasProperty(RackStatus.PROPERTY) && state.getValue(RackStatus.PROPERTY) != status) {
             level.setBlock(pos, state.setValue(RackStatus.PROPERTY, status), Block.UPDATE_CLIENTS);

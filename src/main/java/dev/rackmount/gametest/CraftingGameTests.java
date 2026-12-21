@@ -59,13 +59,13 @@ import net.neoforged.neoforge.network.payload.AdvancedOpenScreenPayload;
 @PrefixGameTestTemplate(false)
 public final class CraftingGameTests {
 
-    private static final BlockPos CONTROLLER = new BlockPos(1, 1, 1);
-    private static final BlockPos STORAGE = CONTROLLER.east(1);
-    private static final BlockPos PATTERNS = CONTROLLER.east(2);
-    private static final BlockPos COMPUTE = CONTROLLER.east(3);
-    private static final BlockPos ASSEMBLER = CONTROLLER.east(4);
-    private static final BlockPos FURNACE = CONTROLLER.east(5);
-    private static final BlockPos TERMINAL = CONTROLLER.above(); // stays connected when a rack in the row goes
+    static final BlockPos CONTROLLER = new BlockPos(1, 1, 1);
+    static final BlockPos STORAGE = CONTROLLER.east(1);
+    static final BlockPos PATTERNS = CONTROLLER.east(2);
+    static final BlockPos COMPUTE = CONTROLLER.east(3);
+    static final BlockPos ASSEMBLER = CONTROLLER.east(4);
+    static final BlockPos FURNACE = CONTROLLER.east(5);
+    static final BlockPos TERMINAL = CONTROLLER.above(); // stays connected when a rack in the row goes
     private static final ResourceLocation FURNACE_TYPE = ResourceLocation.fromNamespaceAndPath(Rackmount.MOD_ID, "furnace");
     private static final ResourceLocation ASSEMBLER_TYPE = ResourceLocation.fromNamespaceAndPath(Rackmount.MOD_ID, "assembler");
 
@@ -74,7 +74,7 @@ public final class CraftingGameTests {
 
     // ---- helpers ---------------------------------------------------------------------------------
 
-    private static void build(GameTestHelper h, boolean compute) {
+    static void build(GameTestHelper h, boolean compute) {
         h.setBlock(CONTROLLER, RackmountBlocks.CONTROLLER.get());
         h.setBlock(STORAGE, RackmountBlocks.STORAGE_RACK.get());
         h.setBlock(PATTERNS, RackmountBlocks.PATTERN_RACK.get());
@@ -96,11 +96,11 @@ public final class CraftingGameTests {
                 MachineServerItem.of(RackmountItems.MACHINE_SERVER.get(), FURNACE_TYPE));
     }
 
-    private static MachineRackBlockEntity machine(GameTestHelper h, BlockPos pos) {
+    static MachineRackBlockEntity machine(GameTestHelper h, BlockPos pos) {
         return h.getBlockEntity(pos);
     }
 
-    private static void addPatterns(GameTestHelper h, EncodedPattern... patterns) {
+    static void addPatterns(GameTestHelper h, EncodedPattern... patterns) {
         PatternRackBlockEntity rack = h.getBlockEntity(PATTERNS);
         for (int i = 0; i < patterns.length; i++) {
             rack.slots().setItem(i, EncodedPatternItem.of(RackmountItems.ENCODED_PATTERN.get(), patterns[i]));
@@ -118,22 +118,22 @@ public final class CraftingGameTests {
         return out;
     }
 
-    private static EncodedPattern planks() {
+    static EncodedPattern planks() {
         return EncodedPattern.crafting(grid(Items.OAK_LOG), List.of(new ItemStack(Items.OAK_PLANKS, 4)));
     }
 
-    private static EncodedPattern piston() {
+    static EncodedPattern piston() {
         return EncodedPattern.crafting(grid(Items.OAK_PLANKS, Items.OAK_PLANKS, Items.OAK_PLANKS,
                 Items.COBBLESTONE, Items.IRON_INGOT, Items.COBBLESTONE,
                 Items.COBBLESTONE, Items.REDSTONE, Items.COBBLESTONE), List.of(new ItemStack(Items.PISTON)));
     }
 
-    private static EncodedPattern ironIngot() {
+    static EncodedPattern ironIngot() {
         return EncodedPattern.processing(FURNACE_TYPE, List.of(new ItemStack(Items.RAW_IRON)),
                 List.of(new ItemStack(Items.IRON_INGOT)), null);
     }
 
-    private static ItemKey key(Item item) {
+    static ItemKey key(Item item) {
         return new ItemKey(item, DataComponentPatch.EMPTY);
     }
 
@@ -145,11 +145,11 @@ public final class CraftingGameTests {
         return new NetworkKey(h.getLevel().dimension(), h.absolutePos(CONTROLLER));
     }
 
-    private static List<CraftingJobs.Entry> jobs(GameTestHelper h) {
+    static List<CraftingJobs.Entry> jobs(GameTestHelper h) {
         return CraftingJobs.get(h.getLevel().getServer()).jobs(networkKey(h));
     }
 
-    private static void ready(GameTestHelper h) {
+    static void ready(GameTestHelper h) {
         h.assertTrue(NetworkManager.get(h.getLevel()).power(h.absolutePos(CONTROLLER)).map(p -> p.online()).orElse(false),
                 "network not online yet");
         h.assertTrue(NetworkManager.get(h.getLevel()).machineCount(h.absolutePos(CONTROLLER)).orElse(0) == 2,
@@ -157,7 +157,7 @@ public final class CraftingGameTests {
     }
 
     /** Puts items into the network's storage (test setup). */
-    private static CompletableFuture<Boolean> store(GameTestHelper h, Map<Item, Long> items) {
+    static CompletableFuture<Boolean> store(GameTestHelper h, Map<Item, Long> items) {
         var host = NetworkManager.get(h.getLevel()).host(h.absolutePos(CONTROLLER)).orElseThrow();
         return service(h).query(host, net -> net.accessibleItems().map(s -> {
             items.forEach((item, n) -> insert(s, key(item), n));
@@ -171,7 +171,7 @@ public final class CraftingGameTests {
         tx.commit();
     }
 
-    private static void expectStored(GameTestHelper h, StorageGameTests.Probe<Map<ItemKey, Long>> probe, Map<Item, Long> expected) {
+    static void expectStored(GameTestHelper h, StorageGameTests.Probe<Map<ItemKey, Long>> probe, Map<Item, Long> expected) {
         Map<ItemKey, Long> want = new LinkedHashMap<>();
         expected.forEach((item, n) -> {
             if (n > 0) {
@@ -215,7 +215,7 @@ public final class CraftingGameTests {
         return jobs.get(0);
     }
 
-    private static void noJobs(GameTestHelper h) {
+    static void noJobs(GameTestHelper h) {
         List<CraftingJobs.Entry> left = jobs(h);
         h.assertTrue(left.isEmpty(), "jobs left: " + left.stream().map(e -> "#" + e.job().id() + " cancelled="
                 + e.job().cancelled() + " finished=" + e.job().finished() + " batches=" + e.job().claimIds()
@@ -504,6 +504,47 @@ public final class CraftingGameTests {
                 })
                 .thenWaitUntil(() -> noJobs(h))
                 .thenWaitUntil(() -> expectStored(h, st.probe, Map.of(Items.RAW_IRON, 2L)))
+                .thenExecute(() -> removePlayer(h, st.player))
+                .thenSucceed();
+    }
+
+    // ---- a lent rack's fluids (DESIGN.md §7.3) ------------------------------------------------------
+
+    /**
+     * A rack with the test-only fluid type is lent to a job: it takes the batch's water from its fluid
+     * tank, its lava goes to fluid storage and the job gets the clay; its own slots stay empty.
+     */
+    @GameTest(template = "empty", batch = "crafting9_fluid", timeoutTicks = 1200)
+    public static void lentRackUsesItsFluidTanks(GameTestHelper h) {
+        build(h, true);
+        FluidMachineGameTests.install();
+        machine(h, FURNACE).slots().setItem(MachineRackBlockEntity.SERVER,
+                MachineServerItem.of(RackmountItems.MACHINE_SERVER.get(), FluidMachineGameTests.TYPE));
+        ((StorageRackBlockEntity) h.getBlockEntity(STORAGE)).slots().setItem(1, FluidMachineGameTests.fluidServer());
+        addPatterns(h, EncodedPattern.processing(FluidMachineGameTests.TYPE, List.of(new ItemStack(Items.SAND)),
+                List.of(new ItemStack(Items.CLAY_BALL)), null));
+        State st = new State();
+        FluidMachineGameTests.Probe fluids = new FluidMachineGameTests.Probe();
+        requestCraft(h, st, Map.of(Items.SAND, 2L), Items.CLAY_BALL, 2)
+                .thenExecute(() -> start(h, st))
+                .thenWaitUntil(() -> h.assertTrue(machine(h, FURNACE).status() == MachineStatus.NO_FLUID,
+                        "lent rack without water is " + machine(h, FURNACE).status()))
+                .thenWaitUntil(() -> h.assertTrue(((StorageRackBlockEntity) h.getBlockEntity(STORAGE)).slotState(1)
+                        == dev.rackmount.content.blockentity.ServerSlotState.MOUNTED, "fluid server not mounted"))
+                .thenExecute(() -> FluidMachineGameTests.store(h, FluidMachineGameTests.WATER, 1_000))
+                .thenWaitUntil(() -> noJobs(h))
+                .thenWaitUntil(() -> expectStored(h, st.probe, Map.of(Items.CLAY_BALL, 2L)))
+                .thenWaitUntil(() -> fluids.expect(h, FluidMachineGameTests.stored(FluidMachineGameTests.LAVA), v -> v == 200,
+                        "the batch's lava should be in storage"))
+                .thenExecute(() -> {
+                    for (int i = MachineRackBlockEntity.FIRST_INPUT; i < MachineRackBlockEntity.SLOTS; i++) {
+                        h.assertTrue(machine(h, FURNACE).slots().getItem(i).isEmpty(), "a lent rack got items in slot " + i);
+                    }
+                    h.assertTrue(machine(h, FURNACE).fluidAmount() == 500, "fluid tank holds " + machine(h, FURNACE).fluidAmount());
+                    machine(h, FURNACE).slots().removeItemNoUpdate(MachineRackBlockEntity.SERVER);
+                })
+                .thenWaitUntil(() -> fluids.expect(h, FluidMachineGameTests.stored(FluidMachineGameTests.WATER), v -> v == 500,
+                        "the tank's water should be back"))
                 .thenExecute(() -> removePlayer(h, st.player))
                 .thenSucceed();
     }

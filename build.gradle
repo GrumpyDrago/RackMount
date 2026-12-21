@@ -72,6 +72,11 @@ repositories {
         url = 'https://api.modrinth.com/maven'
         content { includeGroup 'maven.modrinth' }
     }
+    // CC: Tweaked (optional compat, DESIGN.md §12).
+    maven {
+        url = 'https://maven.squiddev.cc'
+        content { includeGroup 'cc.tweaked' }
+    }
 }
 
 // Optional mods loaded in dev runs and GameTests (CLAUDE.md rule 7: compat code only compiles
@@ -99,6 +104,11 @@ dependencies {
     }
     if (withCompat) {
         runtimeOnly "maven.modrinth:jade:${jade_version}"
+    }
+    // CC: Tweaked: compat compiles against its API only; dev runs and GameTests load the full mod.
+    compileOnly "cc.tweaked:cc-tweaked-${minecraft_version}-forge-api:${cct_version}"
+    if (withCompat) {
+        runtimeOnly "cc.tweaked:cc-tweaked-${minecraft_version}-forge:${cct_version}"
     }
 
     // The benchmark builds real Mekanism, AE2 and Refined Storage setups: full mods, benchmark only.
@@ -216,6 +226,7 @@ var generateModMetadata = tasks.register('generateModMetadata', ProcessResources
             mod_license            : mod_license,
             mod_version            : mod_version,
             mekanism_version_range : mekanism_version_range,
+            cct_version_range      : cct_version_range,
     ]
     inputs.properties replaceProperties
     expand replaceProperties

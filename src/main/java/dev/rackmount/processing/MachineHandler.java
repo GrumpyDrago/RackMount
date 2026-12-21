@@ -2,6 +2,7 @@ package dev.rackmount.processing;
 
 import dev.rackmount.data.ServerType;
 import dev.rackmount.storage.ChemicalKey;
+import dev.rackmount.storage.FluidKey;
 import dev.rackmount.storage.ItemKey;
 import java.util.List;
 import java.util.Optional;
@@ -25,6 +26,30 @@ public interface MachineHandler {
     record ChemicalNeed(ChemicalKey key, long amount) {
         public ChemicalNeed {
             amount = Math.max(1, amount);
+        }
+    }
+
+    /**
+     * An amount of a fluid (mB): what one operation takes from the rack's fluid tank, or puts in its
+     * fluid output tank (DESIGN.md §7.3).
+     */
+    record FluidAmount(FluidKey key, long amount) {
+        public FluidAmount {
+            amount = Math.max(1, amount);
+        }
+    }
+
+    /**
+     * What a handler may know about fluids when it picks a recipe.
+     *
+     * @param inTank  the fluid in the rack's tank, or null: recipes using it come first
+     * @param missing fluids the network did not have lately: recipes using them come last
+     */
+    record Fluids(FluidKey inTank, Set<FluidKey> missing) {
+        public static final Fluids NONE = new Fluids(null, Set.of());
+
+        public Fluids {
+            missing = Set.copyOf(missing);
         }
     }
 
@@ -59,14 +84,34 @@ public interface MachineHandler {
      * @param duration ticks per operation at speed 1
      * @param chemical the chemical one operation takes, or null
      * @param chances  outputs given only by chance (room is kept for them all the same)
+     * @param fluid    the fluid one operation takes from the rack's fluid tank, or null
+     * @param fluidOutputs fluids one operation gives into the rack's fluid output tank (at most one fluid)
      */
     record Operation(long token, List<Need> needs, List<ItemStack> outputs, int duration, ChemicalNeed chemical,
-                     List<Chance> chances) {
+                     List<Chance> chances, FluidAmount fluid, List<FluidAmount> fluidOutputs) {
         public Operation {
             needs = List.copyOf(needs);
             outputs = outputs.stream().map(ItemStack::copy).toList();
             duration = Math.max(1, duration);
             chances = List.copyOf(chances);
+            fluidOutputs = List.copyOf(fluidOutputs);
+            if (fluidOutputs.stream().map(FluidAmount::key).distinct().count() > 1) {
+                throw new IllegalArgumentException("an operation gives at most one fluid: " + fluidOutputs);
+            }
+        }
+
+        public Operation(long token, List<Need> needs, List<ItemStack> outputs, int duration, ChemicalNeed chemical,
+                         List<Chance> chances) {
+            this(token, needs, outputs, duration, chemical, chances, null, List.of());
+        }
+
+        /** The fluid one operation gives, or null. */
+        public FluidAmount fluidOutput() {
+            if (fluidOutputs.isEmpty()) {
+                return null;
+            }
+            long total = fluidOutputs.stream().mapToLong(FluidAmount::amount).sum();
+            return new FluidAmount(fluidOutputs.get(0).key(), total);
         }
 
         public Operation(long token, List<Need> needs, List<ItemStack> outputs, int duration) {
@@ -85,6 +130,20 @@ public interface MachineHandler {
     default Optional<Operation> resolve(ServerType type, List<ItemStack> inputs, Item selected, ServerLevel level,
                                         Chemicals chemicals) {
         return resolve(type, inputs, selected, level);
+    }
+
+    /**
+     * As {@link #resolve(ServerType, List, Item, ServerLevel, Chemicals)}, for handlers whose recipes
+     * take or give a fluid.
+     */
+    default Optional<Operation> resolve(ServerType type, List<ItemStack> inputs, Item selected, ServerLevel level,
+                                        Chemicals chemicals, Fluids fluids) {
+        return resolve(type, inputs, selected, level, chemicals);
+    }
+
+    /** Whether racks of this handler keep a fluid tank for recipes that take a fluid. */
+    default boolean usesFluids() {
+        return false;
     }
 
     /** Whether racks of this handler keep a chemical tank. */

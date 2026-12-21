@@ -3,11 +3,11 @@ package dev.rackmount.compat.mekanism;
 import dev.rackmount.Rackmount;
 import dev.rackmount.content.RackmountBlocks;
 import dev.rackmount.content.RackmountItems;
-import dev.rackmount.content.block.InterfaceRackBlock;
 import dev.rackmount.content.block.RackStatus;
 import dev.rackmount.content.block.TerminalBlock;
-import dev.rackmount.content.blockentity.InterfaceRackBlockEntity;
-import dev.rackmount.content.blockentity.InterfaceRackBlockEntity.Stock;
+import dev.rackmount.content.blockentity.InterfaceAdapter;
+import dev.rackmount.content.blockentity.InterfaceAdapter.Stock;
+import dev.rackmount.gametest.Adapters;
 import dev.rackmount.content.blockentity.MachineRackBlockEntity;
 import dev.rackmount.content.blockentity.ServerSlotState;
 import dev.rackmount.content.blockentity.StorageRackBlockEntity;
@@ -53,7 +53,7 @@ import net.neoforged.neoforge.network.payload.AdvancedOpenScreenPayload;
 
 /**
  * Phase 10 acceptance tests (DESIGN.md §15): the Mekanism ore chain through a Chain group, chemical
- * storage, Interface Rack and Terminal chemical paths, machine tanks, the Sawmill byproduct and a
+ * storage, Interface Adapter and Terminal chemical paths, machine tanks, the Sawmill byproduct and a
  * dupe test of the chemical paths (CLAUDE.md rule 5).
  *
  * <p>Registered through {@code RegisterGameTestsEvent} only when Mekanism is loaded: this class
@@ -294,21 +294,21 @@ public final class MekanismGameTests {
                 .thenSucceed();
     }
 
-    // ---- Interface Rack ------------------------------------------------------------------------------
+    // ---- Interface Adapters ------------------------------------------------------------------------------
 
     private static final BlockPos INTERFACE = new BlockPos(2, 1, 1);
     private static final BlockPos TARGET = new BlockPos(3, 1, 1);
 
     private static void placeInterface(GameTestHelper h) {
-        h.setBlock(INTERFACE, RackmountBlocks.INTERFACE_RACK.get().defaultBlockState()
-                .setValue(InterfaceRackBlock.FACING, Direction.EAST));
+        // East exports to the tank; up takes imports (an adapter imports only from what it faces).
+        Adapters.place(h, INTERFACE, Direction.EAST, Direction.UP);
         h.setBlock(TARGET, BuiltInRegistries.BLOCK.get(ResourceLocation.fromNamespaceAndPath("mekanism", "basic_chemical_tank")));
         // As if a player placed it: Mekanism takes its default side configuration from the item.
         h.getLevel().getBlockEntity(h.absolutePos(TARGET)).applyComponentsFromItemStack(new ItemStack(mek("basic_chemical_tank")));
     }
 
-    private static InterfaceRackBlockEntity iface(GameTestHelper h) {
-        return h.getBlockEntity(INTERFACE);
+    private static InterfaceAdapter iface(GameTestHelper h) {
+        return Adapters.get(h, INTERFACE, Direction.EAST);
     }
 
     /** The Mekanism tank's whole handler (no side): the test reads it and drains it back. */
@@ -348,10 +348,10 @@ public final class MekanismGameTests {
         Probe probe = new Probe();
         h.startSequence()
                 .thenWaitUntil(() -> ready(h))
-                .thenWaitUntil(() -> h.assertBlockProperty(INTERFACE, RackStatus.PROPERTY, RackStatus.ONLINE))
+                .thenWaitUntil(() -> Adapters.assertOnline(h, INTERFACE))
                 .thenExecute(() -> {
                     IChemicalHandler in = h.getLevel().getCapability(MekanismCompat.CHEMICAL_BLOCK, h.absolutePos(INTERFACE), Direction.UP);
-                    h.assertTrue(in != null, "no chemical handler on the Interface Rack");
+                    h.assertTrue(in != null, "no chemical handler on the Interface Adapter");
                     ChemicalStack left = in.insertChemical(stack(OXYGEN, 3_000), Action.EXECUTE);
                     h.assertTrue(left.isEmpty(), "the buffer refused " + left.getAmount());
                     h.assertTrue(in.insertChemical(stack(HYDROGEN_CHLORIDE, 100), Action.SIMULATE).getAmount() == 100,
@@ -383,7 +383,7 @@ public final class MekanismGameTests {
         boolean[] removed = {false};
         h.startSequence()
                 .thenWaitUntil(() -> ready(h))
-                .thenWaitUntil(() -> h.assertBlockProperty(INTERFACE, RackStatus.PROPERTY, RackStatus.ONLINE))
+                .thenWaitUntil(() -> Adapters.assertOnline(h, INTERFACE))
                 .thenExecute(() -> store(h, OXYGEN, 3_000))
                 .thenWaitUntil(() -> probe.expect(h, stored(OXYGEN), v -> v == 3_000, "3000 mB stored"))
                 .thenExecute(() -> {
@@ -497,7 +497,7 @@ public final class MekanismGameTests {
     // ---- dupe test of the chemical paths (CLAUDE.md rule 5) --------------------------------------------
 
     /**
-     * Oxygen moves at random between storage, an Interface Rack's buffer, a Mekanism tank it exports
+     * Oxygen moves at random between storage, an Interface Adapter's buffer, a Mekanism tank it exports
      * to and a purifier's tank, whose server is taken out and put back. Every tick: what is outside
      * storage (read when the check starts) plus storage (read after) plus what the purifier used must
      * never exceed what there was; once it settles it must equal it exactly.
@@ -520,7 +520,7 @@ public final class MekanismGameTests {
             if (!running[0]) {
                 return;
             }
-            // Random moves: the Mekanism tank gives some back to the Interface Rack; the stock slot changes.
+            // Random moves: the Mekanism tank gives some back to the Interface Adapter; the stock slot changes.
             ChemicalBridge.Handler t = target(h);
             if (random.nextInt(4) == 0) {
                 long n = drainTarget(h, 1 + random.nextInt(700));
@@ -551,7 +551,7 @@ public final class MekanismGameTests {
         });
         h.startSequence()
                 .thenWaitUntil(() -> ready(h))
-                .thenWaitUntil(() -> h.assertBlockProperty(INTERFACE, RackStatus.PROPERTY, RackStatus.ONLINE))
+                .thenWaitUntil(() -> Adapters.assertOnline(h, INTERFACE))
                 .thenExecute(() -> {
                     store(h, OXYGEN, total);
                     rack(h, machine).slots().setItem(MachineRackBlockEntity.SERVER, server("purification_chamber"));

@@ -6,6 +6,7 @@ import dev.rackmount.storage.StorageKind;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Supplier;
 import net.minecraft.ChatFormatting;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.Item;
@@ -16,11 +17,16 @@ import net.minecraft.world.item.TooltipFlag;
  * An Item or Fluid Storage Server T1-T4 (DESIGN.md §3.2, §8.2). Holds only a UUID; the contents live
  * in the storage registry (CLAUDE.md rule 6). A new server gets its id when it is first put in a
  * Storage Rack.
+ *
+ * <p>Tier 0 is an infinite server (DESIGN.md §8.2): it supplies one key without end, takes no
+ * inserts and has no contents. It still gets an id, so the same mounting rules apply to it.
  */
 public final class StorageServerItem extends Item {
 
     private final StorageKind<?> kind;
     private final int tier;
+    /** What an infinite server supplies (an ItemKey or FluidKey of {@link #kind}); null otherwise. */
+    private final Supplier<?> supply;
 
     public StorageServerItem(StorageKind<?> kind, int tier, Properties properties) {
         super(properties);
@@ -29,6 +35,28 @@ public final class StorageServerItem extends Item {
         }
         this.kind = kind;
         this.tier = tier;
+        this.supply = null;
+    }
+
+    private StorageServerItem(StorageKind<?> kind, Supplier<?> supply, Properties properties) {
+        super(properties);
+        this.kind = kind;
+        this.tier = 0;
+        this.supply = supply;
+    }
+
+    /** An infinite server of {@code supply}, a key of {@code kind} made when first needed. */
+    public static <K> StorageServerItem infinite(StorageKind<K> kind, Supplier<K> supply, Properties properties) {
+        return new StorageServerItem(kind, supply, properties);
+    }
+
+    public boolean isInfinite() {
+        return supply != null;
+    }
+
+    /** The key an infinite server supplies, or null for a normal server. Call once registries are loaded. */
+    public Object supply() {
+        return supply == null ? null : supply.get();
     }
 
     public StorageKind<?> kind() {
@@ -41,6 +69,9 @@ public final class StorageServerItem extends Item {
 
     /** Capacity in items or mB, from config. */
     public long capacity() {
+        if (isInfinite()) {
+            return 0;
+        }
         if (kind == StorageKind.FLUID) {
             return RackmountConfig.FLUID_STORAGE_BUCKETS[tier - 1].get() * 1_000L;
         }
@@ -51,6 +82,9 @@ public final class StorageServerItem extends Item {
     }
 
     public int typeLimit() {
+        if (isInfinite()) {
+            return 1;
+        }
         if (kind == StorageKind.FLUID) {
             return RackmountConfig.FLUID_TYPE_LIMIT.get();
         }
@@ -62,6 +96,9 @@ public final class StorageServerItem extends Item {
 
     /** Draw while installed in a Storage Rack. */
     public long idleDraw() {
+        if (isInfinite()) {
+            return kind == StorageKind.FLUID ? RackmountConfig.INFINITE_WATER_IDLE.get() : RackmountConfig.INFINITE_COBBLESTONE_IDLE.get();
+        }
         if (kind == StorageKind.FLUID) {
             return RackmountConfig.FLUID_STORAGE_IDLE[tier - 1].get();
         }
@@ -87,7 +124,9 @@ public final class StorageServerItem extends Item {
 
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> tooltip, TooltipFlag flag) {
-        if (RackmountConfig.SPEC.isLoaded()) {
+        if (isInfinite()) {
+            tooltip.add(Component.translatable("tooltip.rackmount.infinite_storage").withStyle(ChatFormatting.GRAY));
+        } else if (RackmountConfig.SPEC.isLoaded()) {
             if (kind == StorageKind.CHEMICAL) {
                 tooltip.add(Component.translatable("tooltip.rackmount.chemical_storage",
                         String.format("%,d", capacity() / 1_000L), typeLimit()).withStyle(ChatFormatting.GRAY));

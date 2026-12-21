@@ -1,17 +1,17 @@
 package dev.rackmount.compat.mekanism;
 
 import dev.rackmount.config.RackmountConfig;
-import dev.rackmount.content.blockentity.InterfaceRackBlockEntity;
+import dev.rackmount.content.blockentity.InterfaceAdapter;
 import mekanism.api.Action;
 import mekanism.api.chemical.ChemicalStack;
 import mekanism.api.chemical.IChemicalHandler;
 
-/** The Interface Rack's chemical import (DESIGN.md §14.3): one tank, insert only, like its fluid tank. */
+/** An Interface Adapter's chemical import (DESIGN.md §14.3): one tank, insert only, like its fluid tank. */
 final class InterfaceChemicalHandler implements IChemicalHandler {
 
-    private final InterfaceRackBlockEntity rack;
+    private final InterfaceAdapter rack;
 
-    InterfaceChemicalHandler(InterfaceRackBlockEntity rack) {
+    InterfaceChemicalHandler(InterfaceAdapter rack) {
         this.rack = rack;
     }
 

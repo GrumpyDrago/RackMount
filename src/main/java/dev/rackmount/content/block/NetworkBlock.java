@@ -9,6 +9,11 @@ public interface NetworkBlock {
 
     NodeKind nodeKind();
 
+    /** What this block is in this state (a cable carrying Interface Adapters is a rack). */
+    default NodeKind nodeKind(BlockState state) {
+        return nodeKind();
+    }
+
     /** Uncolored unless this is a colored cable. */
     default NodeColor nodeColor(BlockState state) {
         return NodeColor.NONE;

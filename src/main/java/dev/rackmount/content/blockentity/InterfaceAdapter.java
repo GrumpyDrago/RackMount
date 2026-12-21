@@ -1,8 +1,6 @@
 package dev.rackmount.content.blockentity;
 
 import dev.rackmount.config.RackmountConfig;
-import dev.rackmount.content.RackmountBlockEntities;
-import dev.rackmount.content.block.InterfaceRackBlock;
 import dev.rackmount.storage.ChemicalBridge;
 import dev.rackmount.storage.ChemicalKey;
 import dev.rackmount.storage.FluidKey;
@@ -13,7 +11,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.HolderLookup;
 import net.minecraft.core.NonNullList;
@@ -26,18 +23,18 @@ import net.minecraft.world.Container;
 import net.minecraft.world.ContainerHelper;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.state.BlockState;
 import net.neoforged.neoforge.fluids.FluidStack;
 import net.neoforged.neoforge.fluids.FluidUtil;
 import net.neoforged.neoforge.fluids.capability.IFluidHandler;
 import net.neoforged.neoforge.items.IItemHandler;
 
 /**
- * The Interface Rack (DESIGN.md §3.1, §14.3): the only place where a network exchanges items and
- * fluids with the world.
+ * An Interface Adapter (DESIGN.md §3.1, §14.3): the only place where a network exchanges items and
+ * fluids with the world. It sits flat on one side of a cable ({@link CableBlockEntity}, up to six per
+ * cable) and works only with the block on that side.
  *
  * <ul>
- * <li><b>Import:</b> from any side it takes items ({@link IItemHandler}, 9 slots) and one fluid
+ * <li><b>Import:</b> from the faced block it takes items ({@link IItemHandler}, 9 slots) and one fluid
  * ({@link IFluidHandler}) into a small buffer, answering at once without asking the network
  * thread. The network's {@code InterfaceWork} empties the buffer into storage. Nothing can be
  * pulled out of the buffer through the capabilities; players can take items out in the screen.</li>
@@ -47,9 +44,9 @@ import net.neoforged.neoforge.items.IItemHandler;
  *
  * <p>Items in transit to storage are not in the buffer; what storage does not take comes back,
  * past the buffer's size if need be ({@code overflow}). The buffer and overflow are saved with the
- * rack and drop when it is broken. Main thread only; never ticks (CLAUDE.md rule 4).
+ * adapter's cable and drop when the adapter is broken. Main thread only; never ticks (CLAUDE.md rule 4).
  */
-public final class InterfaceRackBlockEntity extends RackBlockEntity {
+public final class InterfaceAdapter {
 
     /** Fixed screen layout (like the Storage Rack's 8 slots), not a balance number. */
     public static final int BUFFER_SLOTS = 9;
@@ -114,24 +111,27 @@ public final class InterfaceRackBlockEntity extends RackBlockEntity {
     private final IFluidHandler fluidHandler = new FluidImporter();
     private final Container bufferView = new BufferView();
 
-    public InterfaceRackBlockEntity(BlockPos pos, BlockState state) {
-        super(RackmountBlockEntities.INTERFACE_RACK.get(), pos, state, false);
+    private final CableBlockEntity host;
+    private final Direction face;
+
+    InterfaceAdapter(CableBlockEntity host, Direction face) {
+        this.host = host;
+        this.face = face;
         java.util.Arrays.fill(stock, Stock.EMPTY);
     }
 
-    @Override
-    public long draw() {
-        return RackmountConfig.INTERFACE_RACK_IDLE.get();
+    /** The cable it sits on. */
+    public CableBlockEntity host() {
+        return host;
     }
 
-    @Override
-    public int ports() {
-        return RackmountConfig.INTERFACE_RACK_PORTS.get();
-    }
-
-    /** The side exports go to: the faced block. */
+    /** The side it sits on: the faced block is {@code host().getBlockPos().relative(facing())}. */
     public Direction facing() {
-        return getBlockState().getValue(InterfaceRackBlock.FACING);
+        return face;
+    }
+
+    private void setChanged() {
+        host.setChanged();
     }
 
     public IItemHandler itemHandler() {
@@ -273,16 +273,14 @@ public final class InterfaceRackBlockEntity extends RackBlockEntity {
     public void setStock(int slot, Stock s) {
         stock[slot] = s == null ? Stock.EMPTY : s;
         setChanged();
-        if (level instanceof ServerLevel serverLevel) {
-            NetworkManager.get(serverLevel).interfaceChanged(worldPosition); // export again soon
+        if (host.getLevel() instanceof ServerLevel serverLevel) {
+            NetworkManager.get(serverLevel).interfaceChanged(host.getBlockPos()); // export again soon
         }
     }
 
     // ---- save ----------------------------------------------------------------------------------------
 
-    @Override
-    protected void saveAdditional(CompoundTag tag, HolderLookup.Provider registries) {
-        super.saveAdditional(tag, registries);
+    void save(CompoundTag tag, HolderLookup.Provider registries) {
         ContainerHelper.saveAllItems(tag, buffer, registries);
         ListTag over = new ListTag();
         for (ItemStack s : overflow) {
@@ -323,9 +321,7 @@ public final class InterfaceRackBlockEntity extends RackBlockEntity {
         tag.put("stock", st);
     }
 
-    @Override
-    protected void loadAdditional(CompoundTag tag, HolderLookup.Provider registries) {
-        super.loadAdditional(tag, registries);
+    void load(CompoundTag tag, HolderLookup.Provider registries) {
         for (int i = 0; i < BUFFER_SLOTS; i++) {
             buffer.set(i, ItemStack.EMPTY);
         }
@@ -492,7 +488,7 @@ public final class InterfaceRackBlockEntity extends RackBlockEntity {
         public ItemStack removeItem(int slot, int amount) {
             ItemStack removed = ContainerHelper.removeItem(buffer, slot, amount);
             if (!removed.isEmpty()) {
-                InterfaceRackBlockEntity.this.setChanged();
+                InterfaceAdapter.this.setChanged();
             }
             return removed;
         }
@@ -501,7 +497,7 @@ public final class InterfaceRackBlockEntity extends RackBlockEntity {
         public ItemStack removeItemNoUpdate(int slot) {
             ItemStack removed = ContainerHelper.takeItem(buffer, slot);
             if (!removed.isEmpty()) {
-                InterfaceRackBlockEntity.this.setChanged();
+                InterfaceAdapter.this.setChanged();
             }
             return removed;
         }
@@ -509,7 +505,7 @@ public final class InterfaceRackBlockEntity extends RackBlockEntity {
         @Override
         public void setItem(int slot, ItemStack stack) {
             buffer.set(slot, stack);
-            InterfaceRackBlockEntity.this.setChanged();
+            InterfaceAdapter.this.setChanged();
         }
 
         @Override
@@ -519,12 +515,12 @@ public final class InterfaceRackBlockEntity extends RackBlockEntity {
 
         @Override
         public void setChanged() {
-            InterfaceRackBlockEntity.this.setChanged();
+            InterfaceAdapter.this.setChanged();
         }
 
         @Override
         public boolean stillValid(Player player) {
-            return Container.stillValidBlockEntity(InterfaceRackBlockEntity.this, player);
+            return host.adapter(face) == InterfaceAdapter.this && Container.stillValidBlockEntity(host, player);
         }
 
         @Override

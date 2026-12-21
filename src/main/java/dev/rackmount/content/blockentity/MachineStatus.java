@@ -20,7 +20,9 @@ public enum MachineStatus {
     /** Lent to a crafting job: running its batch (DESIGN.md §9.3). */
     CRAFTING,
     /** The recipe takes a chemical the rack's tank does not have enough of (DESIGN.md §12). */
-    NO_CHEMICAL;
+    NO_CHEMICAL,
+    /** The recipe takes a fluid the rack's fluid tank does not have enough of (DESIGN.md §7.3). */
+    NO_FLUID;
 
     public String key() {
         return name().toLowerCase(java.util.Locale.ROOT);
