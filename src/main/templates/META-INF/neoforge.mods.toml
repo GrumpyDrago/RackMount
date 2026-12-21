@@ -50,6 +50,13 @@ Server racks for storage, processing and autocrafting. Craft real machines into 
 
 # Recipe viewers and block tooltips (Phase 11): optional, built against the versions in gradle.properties.
 [[dependencies.${mod_id}]]
+    modId="guideme"
+    type="optional"
+    versionRange="${guideme_version_range}"
+    ordering="NONE"
+    side="BOTH"
+
+[[dependencies.${mod_id}]]
     modId="jei"
     type="optional"
     versionRange="[19.76,20)"

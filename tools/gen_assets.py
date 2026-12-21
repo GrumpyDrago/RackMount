@@ -766,6 +766,9 @@ def main() -> int:
         "gui.rackmount.machine.sort_on": "Sort",
         "gui.rackmount.machine.sort_off": "Keep",
         "gui.rackmount.machine.sort.tooltip": "Sort: spread inputs evenly over the lanes. Keep: each lane works on what is put in it.",
+        # The GuideME guide (Phase 19): GuideME's own guide item shows these for rackmount:guide.
+        "item.rackmount.guide": "Rackmount Guide",
+        "item.rackmount.guide.tooltip": "Racks, servers, storage and autocrafting",
         "upgrade.mekanism.speed": "Speed Upgrade",
         "upgrade.mekanism.energy": "Energy Upgrade",
         "upgrade.mekanism.chemical": "Chemical Upgrade",
@@ -942,9 +945,16 @@ def shaped(pattern, extra, result, count=1, components=None, mods=()):
     return recipe
 
 
-def shapeless(ingredients, result, count=1):
-    return {"type": "minecraft:crafting_shapeless", "category": "misc", "ingredients": ingredients,
-            "result": {"id": result, "count": count}}
+def shapeless(ingredients, result, count=1, components=None, mods=()):
+    out = {"id": result, "count": count}
+    if components:
+        out["components"] = components
+    recipe = {}
+    if mods:
+        recipe["neoforge:conditions"] = mod_conditions(mods)
+    recipe.update({"type": "minecraft:crafting_shapeless", "category": "misc", "ingredients": ingredients,
+                   "result": out})
+    return recipe
 
 
 def write_recipes():
@@ -960,6 +970,9 @@ def write_recipes():
         "pattern_terminal": shapeless([{"item": f"{NS}:terminal"}, {"item": "minecraft:crafting_table"},
                                        MATERIALS["D"]], f"{NS}:pattern_terminal"),
         "wireless_terminal": shaped(["IEI", "ITI", "IDI"], {"T": {"item": f"{NS}:terminal"}}, f"{NS}:wireless_terminal"),
+        # The in-game guide is GuideME's guide item for rackmount:guide (Phase 19), only with GuideME.
+        "guide": shapeless([{"item": "minecraft:book"}, {"item": f"{NS}:cable"}], "guideme:guide",
+                           components={"guideme:guide_id": f"{NS}:guide"}, mods=["guideme"]),
         "network_tool": shaped(["I I", " R ", " I "], {}, f"{NS}:network_tool"),
         "access_card": shapeless([{"item": "minecraft:paper"}, MATERIALS["G"], MATERIALS["R"]], f"{NS}:access_card"),
         "blank_pattern": shaped(["WRW", "WQW", "III"], {}, f"{NS}:blank_pattern", 2),

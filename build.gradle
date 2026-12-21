@@ -127,6 +127,12 @@ dependencies {
         runtimeOnly "cc.tweaked:cc-tweaked-${minecraft_version}-forge:${cct_version}"
     }
 
+    // GuideME (Phase 19): the guide is data only (assets/rackmount/guideme_guides, guides/), so nothing
+    // compiles against it; dev runs and GameTests load it unless -PwithoutCompat.
+    if (withCompat) {
+        runtimeOnly "maven.modrinth:guideme:${guideme_version}"
+    }
+
     // The benchmark builds real Mekanism, AE2 and Refined Storage setups: full mods, benchmark only.
     benchmarkImplementation "mekanism:Mekanism:${mekanism_version}"
     benchmarkImplementation "maven.modrinth:ae2:${ae2_version}"
@@ -244,6 +250,7 @@ var generateModMetadata = tasks.register('generateModMetadata', ProcessResources
             mekanism_version_range : mekanism_version_range,
             cct_version_range      : cct_version_range,
             enderio_version_range  : enderio_version_range,
+            guideme_version_range  : guideme_version_range,
     ]
     inputs.properties replaceProperties
     expand replaceProperties

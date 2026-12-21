@@ -1,0 +1,14 @@
+{
+  "item_settings": {
+    "display_name": {
+      "translate": "item.rackmount.guide"
+    },
+    "tooltip_lines": [
+      {
+        "translate": "item.rackmount.guide.tooltip",
+        "color": "gray"
+      }
+    ]
+  },
+  "default_language": "en_us"
+}

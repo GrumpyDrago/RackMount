@@ -219,6 +219,8 @@
   "gui.rackmount.machine.sort_on": "Sort",
   "gui.rackmount.machine.sort_off": "Keep",
   "gui.rackmount.machine.sort.tooltip": "Sort: spread inputs evenly over the lanes. Keep: each lane works on what is put in it.",
+  "item.rackmount.guide": "Rackmount Guide",
+  "item.rackmount.guide.tooltip": "Racks, servers, storage and autocrafting",
   "upgrade.mekanism.speed": "Speed Upgrade",
   "upgrade.mekanism.energy": "Energy Upgrade",
   "upgrade.mekanism.chemical": "Chemical Upgrade",
