@@ -32,9 +32,9 @@ STORAGE_SERVERS = [f"{kind}_storage_server_t{tier}" for kind in STORAGE_KINDS fo
 # Infinite Storage Servers (DESIGN.md §8.2): what they supply shows in the window, a purple stripe below.
 INFINITE_SERVERS = {"infinite_water_storage_server": (50, 90, 220), "infinite_cobblestone_storage_server": (125, 125, 125)}
 INFINITE_STRIPE = (170, 80, 220)
-STATUS_RACKS = ["load_bank_rack", "storage_rack", "terminal", "machine_rack", "security_rack", "access_point_rack",
+STATUS_RACKS = ["energy_input_adapter", "load_bank_rack", "storage_rack", "terminal", "machine_rack", "security_rack", "access_point_rack",
                 "pattern_rack", "compute_rack", "pattern_terminal"]
-ALL_BLOCKS = ["controller", "switch_rack", "ups_rack", "load_bank_rack", "storage_rack", "terminal", "machine_rack",
+ALL_BLOCKS = ["controller", "switch_rack", "ups_rack", "energy_input_adapter", "load_bank_rack", "storage_rack", "terminal", "machine_rack",
               "security_rack", "access_point_rack", "pattern_rack", "compute_rack", "pattern_terminal"]
 MODULE_TIERS = {1: (180, 180, 190), 2: (230, 190, 60), 3: (90, 220, 230)}
 DIRECTIONS = {  # blockstate property -> rotation of the north-facing arm model
@@ -117,6 +117,21 @@ def load_bank_front(light):
     for y in range(3, 13):
         for x in range(2, 14):
             px[y][x] = (18, 20, 24) if (x + y) % 2 else (120, 60, 40)
+    for x in range(11, 14):
+        px[1][x] = light
+    return px
+
+
+def energy_input_adapter_front(light):
+    """A socket with a lightning bolt: energy goes in here."""
+    px = casing()
+    for y in range(3, 14):
+        for x in range(3, 13):
+            px[y][x] = (18, 20, 24)
+    bolt = [(9, 4), (10, 4), (8, 5), (9, 5), (7, 6), (8, 6), (6, 7), (7, 7), (8, 7), (9, 7), (10, 7),
+            (8, 8), (9, 8), (7, 9), (8, 9), (6, 10), (7, 10), (5, 11), (6, 11)]
+    for x, y in bolt:
+        px[y][x] = (240, 200, 60)
     for x in range(11, 14):
         px[1][x] = light
     return px
@@ -433,6 +448,7 @@ def main() -> int:
     write_png(tex / "cable.png", cable_texture())
     for status, light in RACK_LIGHTS.items():
         write_png(tex / f"load_bank_rack_{status}.png", load_bank_front(light))
+        write_png(tex / f"energy_input_adapter_{status}.png", energy_input_adapter_front(light))
         write_png(tex / f"storage_rack_{status}.png", storage_rack_front(light))
         write_png(tex / f"terminal_{status}.png", terminal_front(light))
         write_png(tex / f"machine_rack_{status}.png", machine_rack_front(light))
@@ -672,6 +688,7 @@ def main() -> int:
         "gui.rackmount.machine.status.bad_group": "Group invalid",
         "gui.rackmount.controller.summary": "%s blocks, %s of %s ports",
         "gui.rackmount.controller.power": "%s / %s FE, using %s FE/t",
+        "gui.rackmount.controller.input": "Taking in %s FE/t",
         "gui.rackmount.controller.loading": "Loading...",
         "gui.rackmount.controller.new_parallel": "+ Par.",
         "gui.rackmount.controller.new_chain": "+ Chain",
@@ -695,6 +712,7 @@ def main() -> int:
         # Phase 8: security and wireless.
         "block.rackmount.security_rack": "Security Rack",
         "block.rackmount.access_point_rack": "Access Point Rack",
+        "block.rackmount.energy_input_adapter": "Energy Input Adapter",
         "item.rackmount.access_card": "Blank Access Card",
         "item.rackmount.access_card.bound": "Bound Access Card",
         "item.rackmount.wireless_terminal": "Wireless Terminal",
@@ -832,6 +850,10 @@ def main() -> int:
         "jade.rackmount.network.inert": "Not running: %s",
         "jade.rackmount.controller": "%s blocks, ports %s/%s, %s FE/t",
         "jade.rackmount.energy": "Energy %s / %s FE",
+        "jade.rackmount.power_rates": "Taking in %s FE/t, wants %s FE/t (average)",
+        "power.rackmount.warning.over_capacity": "\u26a0 Wants %s FE/t, more than the pool holds: add UPS Racks",
+        "power.rackmount.warning.shortage": "\u26a0 Short of power: %s of %s FE/t",
+        "power.rackmount.warning.draining": "\u26a0 Draining %s FE/t, empty in %s",
         "jade.rackmount.rack": "Draws %s FE/t, %s ports",
         "jade.rackmount.machine": "%s (%s%%)",
         "jade.rackmount.machine_type": "Server: %s",
@@ -955,6 +977,8 @@ RACKS = {  # name: (tier, part)
     "pattern_rack": (3, {"item": "minecraft:bookshelf"}),
     "compute_rack": (3, {"item": "minecraft:crafter"}),
     "access_point_rack": (4, {"item": "minecraft:ender_eye"}),
+    # Takes FE into the pool besides the Controller (§6.2).
+    "energy_input_adapter": (2, {"item": "minecraft:lightning_rod"}),
 }
 # Machine Servers: the real machine (M) in a shell of the type's tier.
 SERVER_SHELLS = {1: ["IRI", "IMI", "ICI"], 2: ["GRG", "IMI", "ICI"], 3: ["DRD", "IMI", "ICI"], 4: ["DND", "IMI", "ICI"]}
@@ -1040,11 +1064,16 @@ def write_recipes():
     coprocessor_parts = [{"item": "minecraft:comparator"}, {"item": f"{NS}:coprocessor_t1"}, {"item": f"{NS}:coprocessor_t2"}]
     for tier, shell in {1: ["RGR", "GXG", "RGR"], 2: ["RDR", "DXD", "RDR"], 3: ["RDR", "AXA", "RNR"]}.items():
         recipes[f"coprocessor_t{tier}"] = shaped(shell, {"X": coprocessor_parts[tier - 1]}, f"{NS}:coprocessor_t{tier}")
+    # Storage Servers: T1 from the kind's core; each tier above from the one below, keeping its ID and
+    # contents (DESIGN.md 8.2), so players upgrade servers in place.
     for kind, core in STORAGE_CORES.items():
         mods = ["mekanism"] if kind == "chemical" else []
         for tier, shell in STORAGE_SHELLS.items():
             name = f"{kind}_storage_server_t{tier}"
-            recipes[name] = shaped(shell, {"X": core}, f"{NS}:{name}", mods=mods)
+            centre = core if tier == 1 else {"item": f"{NS}:{kind}_storage_server_t{tier - 1}"}
+            recipes[name] = shaped(shell, {"X": centre}, f"{NS}:{name}", mods=mods)
+            if tier > 1:
+                recipes[name]["type"] = f"{NS}:storage_server_upgrade"
     water = {"item": "minecraft:water_bucket"}
     recipes["infinite_water_storage_server"] = shaped(["GHG", "HXH", "GQG"], {"H": water, "X": STORAGE_CORES["fluid"]},
                                                       f"{NS}:infinite_water_storage_server")

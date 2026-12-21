@@ -53,6 +53,9 @@ public final class RackmountBlocks {
     public static final DeferredBlock<dev.rackmount.content.block.SecurityRackBlock> SECURITY_RACK =
             BLOCKS.registerBlock("security_rack", dev.rackmount.content.block.SecurityRackBlock::new, machine());
 
+    public static final DeferredBlock<dev.rackmount.content.block.EnergyInputAdapterBlock> ENERGY_INPUT_ADAPTER =
+            BLOCKS.registerBlock("energy_input_adapter", dev.rackmount.content.block.EnergyInputAdapterBlock::new, machine());
+
     public static final DeferredBlock<dev.rackmount.content.block.AccessPointRackBlock> ACCESS_POINT_RACK =
             BLOCKS.registerBlock("access_point_rack", dev.rackmount.content.block.AccessPointRackBlock::new, machine());
 

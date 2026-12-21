@@ -1,5 +1,5 @@
 {
-  "type": "minecraft:crafting_shaped",
+  "type": "rackmount:storage_server_upgrade",
   "category": "misc",
   "pattern": [
     "DED",
@@ -17,7 +17,7 @@
       "tag": "c:dusts/redstone"
     },
     "X": {
-      "tag": "c:buckets/empty"
+      "item": "rackmount:fluid_storage_server_t3"
     },
     "N": {
       "tag": "c:ingots/netherite"

@@ -43,6 +43,24 @@ public final class BlockInfo {
                 tag.putLong("capacity", s.capacity());
             }
         });
+        if (level.getBlockState(pos).getBlock() instanceof ControllerBlock
+                || be instanceof dev.rackmount.content.blockentity.EnergyInputAdapterBlockEntity) {
+            NetworkManager.get(level).powerAt(pos).ifPresent(p -> {
+                if (be instanceof dev.rackmount.content.blockentity.EnergyInputAdapterBlockEntity) {
+                    tag.putLong("stored", p.stored());
+                    tag.putLong("capacity", p.capacity());
+                }
+                tag.putLong("input_rate", p.inputRate());
+                tag.putLong("demand_rate", p.demandRate());
+                dev.rackmount.core.power.PowerWarning w = dev.rackmount.core.power.PowerWarning.of(p);
+                if (w.kind() != dev.rackmount.core.power.PowerWarning.Kind.NONE) {
+                    tag.putString("warn", w.kind().name());
+                    tag.putLong("warn_input", w.input());
+                    tag.putLong("warn_demand", w.demand());
+                    tag.putLong("warn_left", w.ticksLeft());
+                }
+            });
+        }
         if (be instanceof RackBlockEntity rack) {
             tag.putLong("draw", rack.draw());
             tag.putInt("ports", rack.ports());
@@ -93,7 +111,23 @@ public final class BlockInfo {
         if (tag.contains("net_size")) {
             out.add(Component.translatable("jade.rackmount.controller", tag.getInt("net_size"), tag.getLong("ports_used"),
                     tag.getLong("ports_cap"), tag.getLong("cost")));
+        }
+        if (tag.contains("stored")) {
             out.add(Component.translatable("jade.rackmount.energy", tag.getLong("stored"), tag.getLong("capacity")));
+        }
+        if (tag.contains("input_rate")) {
+            out.add(Component.translatable("jade.rackmount.power_rates", tag.getLong("input_rate"), tag.getLong("demand_rate")));
+        }
+        if (tag.contains("warn")) {
+            for (dev.rackmount.core.power.PowerWarning.Kind k : dev.rackmount.core.power.PowerWarning.Kind.values()) {
+                if (k.name().equals(tag.getString("warn"))) {
+                    Component line = dev.rackmount.content.PowerMessages.warning(new dev.rackmount.core.power.PowerWarning(k,
+                            tag.getLong("warn_input"), tag.getLong("warn_demand"), tag.getLong("warn_left")));
+                    if (line != null) {
+                        out.add(line);
+                    }
+                }
+            }
         }
         if (tag.contains("draw")) {
             out.add(Component.translatable("jade.rackmount.rack", tag.getLong("draw"), tag.getInt("ports")));

@@ -50,7 +50,7 @@ import org.slf4j.Logger;
  * does not fit is tried again later), then the job is removed.</li>
  * </ul>
  */
-final class CraftingWork {
+public final class CraftingWork {
 
     private static final Logger LOGGER = LogUtils.getLogger();
 
@@ -213,7 +213,7 @@ final class CraftingWork {
         boolean returning = false;
         for (int j = 0; j < jobs.size(); j++) {
             CraftJob<ItemKey, EncodedPattern> job = jobs.get(j).job();
-            returning |= job.cancelled() || job.finished();
+            returning |= returning(jobs.get(j));
             same &= key[4 + 2 * j] == job.id() && key[5 + 2 * j] == job.version();
             key[4 + 2 * j] = job.id();
             key[5 + 2 * j] = job.version();
@@ -224,6 +224,16 @@ final class CraftingWork {
             return false;
         }
         return same;
+    }
+
+    /**
+     * Whether a job is being returned, which waits for time to pass. A job kept only for items whose
+     * mod is gone (CraftingJobs.Entry) is not: it has nothing it can return until the mod is back.
+     */
+    public static boolean returning(CraftingJobs.Entry e) {
+        CraftJob<ItemKey, EncodedPattern> job = e.job();
+        boolean parked = e.holdsUnreadable() && job.claimCount() == 0 && job.buffer().isEmpty();
+        return (job.cancelled() || job.finished()) && !parked;
     }
 
     private static boolean hasJob(List<CraftingJobs.Entry> jobs, long id) {

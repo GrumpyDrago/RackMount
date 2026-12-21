@@ -5,7 +5,7 @@
       "modid": "mekanism"
     }
   ],
-  "type": "minecraft:crafting_shaped",
+  "type": "rackmount:storage_server_upgrade",
   "category": "misc",
   "pattern": [
     "DRD",
@@ -20,7 +20,7 @@
       "tag": "c:dusts/redstone"
     },
     "X": {
-      "item": "mekanism:basic_chemical_tank"
+      "item": "rackmount:chemical_storage_server_t2"
     },
     "A": {
       "tag": "c:gems/amethyst"

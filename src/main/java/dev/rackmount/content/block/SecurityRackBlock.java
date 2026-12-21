@@ -94,6 +94,9 @@ public final class SecurityRackBlock extends Block implements EntityBlock, Netwo
             for (ItemStack card : rack.removeAll()) {
                 Block.popResource(level, pos, card);
             }
+            if (level instanceof net.minecraft.server.level.ServerLevel serverLevel) {
+                dev.rackmount.world.NetworkManager.get(serverLevel).securityRackRemoved(pos);
+            }
         }
         NetworkBlocks.removed(state, level, pos, newState);
         super.onRemove(state, level, pos, newState, movedByPiston);

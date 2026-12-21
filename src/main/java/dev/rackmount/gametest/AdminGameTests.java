@@ -592,7 +592,7 @@ public final class AdminGameTests {
                     h.assertTrue(controller.getLong("net_id") == s.id() && controller.getInt("net_size") == 5
                             && controller.getLong("ports_used") == s.portsUsed(), "controller data " + controller);
                     h.assertTrue(controller.getString("net_status").equals("online"), "status " + controller);
-                    h.assertTrue(BlockInfo.lines(controller).size() == 3, "controller lines " + BlockInfo.lines(controller));
+                    h.assertTrue(BlockInfo.lines(controller).size() == 4, "controller lines (with the power rates) " + BlockInfo.lines(controller));
 
                     CompoundTag machine = new CompoundTag();
                     BlockInfo.write(h.getLevel(), h.absolutePos(FURNACE), h.getBlockEntity(FURNACE), machine);

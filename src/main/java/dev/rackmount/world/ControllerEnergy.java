@@ -7,7 +7,7 @@ import net.minecraft.world.level.Level;
 import net.neoforged.neoforge.energy.IEnergyStorage;
 
 /**
- * The Controller's energy capability: the network's only input (DESIGN.md §6.2). Receive only.
+ * The Controller's energy capability: one of the network's inputs, with Energy Input Adapters ({@link AdapterEnergy}, DESIGN.md §6.2). Receive only.
  * Main thread only (CLAUDE.md rule 1); off the main thread it accepts nothing.
  *
  * <p>Holds no energy itself and looks the network up on every call, so a cached instance stays

@@ -431,6 +431,11 @@ public final class CraftingGameTests {
         CompoundTag again = loaded.save(new CompoundTag(), registries);
         String text = again.toString();
         h.assertTrue(text.contains("removedmod:gizmo") && text.contains("7L"), "not saved back: " + text);
+        // Found in the debug pass: once its readable items are back, it must not count as being
+        // returned, or the per-tick skip (DESIGN.md §16.6) is off for good.
+        h.assertTrue(dev.rackmount.world.CraftingWork.returning(entry), "returning while it holds readable items");
+        entry.job().takeBuffer();
+        h.assertFalse(dev.rackmount.world.CraftingWork.returning(entry), "a job left with only unreadable items counts as returning");
         h.succeed();
     }
 

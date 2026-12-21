@@ -4,6 +4,7 @@
     "rackmount:controller",
     "rackmount:switch_rack",
     "rackmount:ups_rack",
+    "rackmount:energy_input_adapter",
     "rackmount:load_bank_rack",
     "rackmount:storage_rack",
     "rackmount:terminal",

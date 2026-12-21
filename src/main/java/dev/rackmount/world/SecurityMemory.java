@@ -45,6 +45,17 @@ public final class SecurityMemory extends SavedData {
         }
     }
 
+    /** The Controllers that remember {@code rack} as their ruler. */
+    public java.util.List<BlockPos> controllersRuledBy(BlockPos rack) {
+        java.util.List<BlockPos> out = new java.util.ArrayList<>();
+        byController.forEach((controller, e) -> {
+            if (e.rack().equals(rack)) {
+                out.add(BlockPos.of(controller));
+            }
+        });
+        return out;
+    }
+
     public void forget(BlockPos controller) {
         if (byController.remove(controller.asLong()) != null) {
             setDirty();

@@ -113,8 +113,11 @@ public final class ControllerMenu extends AbstractContainerMenu {
             summary.add(Component.translatable("gui.rackmount.controller.summary", n.topology().size(),
                     ports.used(), ports.capacity()));
         });
-        manager.power(controller).ifPresent(p -> summary.add(Component.translatable("gui.rackmount.controller.power",
-                fe(p.stored()), fe(p.capacity()), fe(p.draw()))));
+        manager.power(controller).ifPresent(p -> {
+            summary.add(Component.translatable("gui.rackmount.controller.power", fe(p.stored()), fe(p.capacity()), fe(p.draw())));
+            Component warning = dev.rackmount.content.PowerMessages.warning(dev.rackmount.core.power.PowerWarning.of(p));
+            summary.add(warning != null ? warning : Component.translatable("gui.rackmount.controller.input", fe(p.inputRate())));
+        });
         List<GroupsPayload.Group> groups = new ArrayList<>();
         Set<BlockPos> grouped = new HashSet<>();
         GroupEditor editor = new GroupEditor(level, key);

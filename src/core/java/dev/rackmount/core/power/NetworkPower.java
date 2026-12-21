@@ -28,13 +28,19 @@ import java.util.Set;
 public final class NetworkPower<P> {
 
     /** What the main thread tells the network about its power (DESIGN.md §6, §11). */
+    /** @param averageTicks ticks the input and demand rates are averaged over (DESIGN.md §6.5) */
     public record Config<P>(long capacity, long infrastructureDraw, List<PowerAllocator.Consumer<P>> consumers,
-                            int restartDelayTicks) {
+                            int restartDelayTicks, int averageTicks) {
         public Config {
-            if (capacity < 0 || infrastructureDraw < 0 || restartDelayTicks < 0) {
-                throw new IllegalArgumentException("power settings must be >= 0");
+            if (capacity < 0 || infrastructureDraw < 0 || restartDelayTicks < 0 || averageTicks < 1) {
+                throw new IllegalArgumentException("power settings must be >= 0, averageTicks >= 1");
             }
             consumers = List.copyOf(consumers);
+        }
+
+        /** Averages over 100 ticks (the config default; tests). */
+        public Config(long capacity, long infrastructureDraw, List<PowerAllocator.Consumer<P>> consumers, int restartDelayTicks) {
+            this(capacity, infrastructureDraw, consumers, restartDelayTicks, 100);
         }
 
         public static <P> Config<P> none() {
@@ -49,6 +55,12 @@ public final class NetworkPower<P> {
     private long received;
     private long wasted;
     private long lastDraw;
+    private long lastDemand;
+    /** {@link #received} at the last tick: what came in since is this tick's input. */
+    private long receivedAtTick;
+    /** Moving averages per tick (exponential, over {@code averageTicks}); NaN before the first tick. */
+    private double inputAverage = Double.NaN;
+    private double demandAverage = Double.NaN;
     private boolean online;
     private Set<P> powered = Set.of();
     /** Tick at which a rack was shut down for lack of power. */
@@ -107,7 +119,8 @@ public final class NetworkPower<P> {
             throw new IllegalArgumentException("amount must be >= 0: " + amount);
         }
         long capacity = Math.max(0, config.capacity() - amount);
-        config = new Config<>(capacity, config.infrastructureDraw(), config.consumers(), config.restartDelayTicks());
+        config = new Config<>(capacity, config.infrastructureDraw(), config.consumers(), config.restartDelayTicks(),
+                config.averageTicks());
         if (stored > capacity) {
             wasted += stored - capacity;
             stored = capacity;
@@ -150,7 +163,17 @@ public final class NetworkPower<P> {
         collectInbox();
         lastTick = tick;
         Set<P> before = powered;
-        PowerAllocator.Plan<P> plan = PowerAllocator.plan(stored, config.infrastructureDraw(), consumers(),
+        List<PowerAllocator.Consumer<P>> consumers = consumers();
+        long demand = config.infrastructureDraw();
+        for (PowerAllocator.Consumer<P> c : consumers) {
+            demand += c.draw();
+        }
+        lastDemand = demand;
+        long input = received - receivedAtTick;
+        receivedAtTick = received;
+        inputAverage = average(inputAverage, input);
+        demandAverage = average(demandAverage, demand);
+        PowerAllocator.Plan<P> plan = PowerAllocator.plan(stored, config.infrastructureDraw(), consumers,
                 id -> before.contains(id) || mayRestart(id, tick));
         stored -= plan.draw();
         lastDraw = plan.draw();
@@ -171,6 +194,14 @@ public final class NetworkPower<P> {
         publish();
     }
 
+    private double average(double average, long value) {
+        return Double.isNaN(average) ? value : average + (value - average) / config.averageTicks();
+    }
+
+    private static long rate(double average) {
+        return Double.isNaN(average) ? 0 : Math.round(average);
+    }
+
     private boolean mayRestart(P id, long tick) {
         Long since = offSince.get(id);
         return since == null || tick - since >= config.restartDelayTicks();
@@ -186,7 +217,7 @@ public final class NetworkPower<P> {
 
     private void publish() {
         link.publish(new PowerSnapshot<>(version, online, stored, config.capacity(), received, wasted, lastDraw,
-                powered, lastTick));
+                lastDemand, rate(inputAverage), rate(demandAverage), powered, lastTick));
     }
 
     // ---- network-thread queries -----------------------------------------------------------------

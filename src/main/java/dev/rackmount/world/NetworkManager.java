@@ -351,7 +351,7 @@ public final class NetworkManager {
         }
         long infrastructure = RackmountConfig.CONTROLLER_IDLE.get() + switches * RackmountConfig.SWITCH_RACK_IDLE.get();
         return new PowerSetup(new NetworkPower.Config<>(capacity, infrastructure, loads,
-                RackmountConfig.RESTART_DELAY_TICKS.get()), ports);
+                RackmountConfig.RESTART_DELAY_TICKS.get(), RackmountConfig.POWER_AVERAGE_TICKS.get()), ports);
     }
 
     private void configure(RuntimeService service, Running r) {
@@ -498,8 +498,10 @@ public final class NetworkManager {
             return Optional.empty();
         }
         SecurityPolicy policy = best.policy();
-        for (BlockPos controller : t.controllers()) {
-            memory.remember(controller, best.getBlockPos(), best.addedAt(), policy);
+        // Only a valid network (one Controller) remembers its ruler: two networks touching (a
+        // conflict) must not leave one ruled by the other's rack once they are apart again.
+        if (t.controllers().size() == 1) {
+            memory.remember(t.controllers().get(0), best.getBlockPos(), best.addedAt(), policy);
         }
         return Optional.of(new Ruler(best.getBlockPos(), policy));
     }
@@ -574,11 +576,34 @@ public final class NetworkManager {
         }
     }
 
-    /** A Security Rack's owner or cards changed: rules and BUILD are judged again. */
+    /**
+     * A Security Rack's owner or cards changed: rules and BUILD are judged again, also for the
+     * networks it rules while cut off, whose remembered rules are updated at once (so they never
+     * keep a revoked card for when the rack's chunk unloads).
+     */
     public void securityChanged(BlockPos pos) {
         requireMainThread(level);
         policies.clear();
         markDirty(pos);
+        SecurityMemory memory = SecurityMemory.get(level);
+        for (BlockPos controller : memory.controllersRuledBy(pos)) {
+            SecurityMemory.Entry e = memory.get(controller).orElseThrow();
+            if (LoadedBlocks.blockEntity(level, pos) instanceof SecurityRackBlockEntity rack && rack.addedAt() == e.addedAt()) {
+                memory.remember(controller, pos, e.addedAt(), rack.policy());
+            }
+            markDirty(controller);
+        }
+    }
+
+    /** A Security Rack was broken: the networks that remember it forget it and are judged again. */
+    public void securityRackRemoved(BlockPos pos) {
+        requireMainThread(level);
+        policies.clear();
+        SecurityMemory memory = SecurityMemory.get(level);
+        for (BlockPos controller : memory.controllersRuledBy(pos)) {
+            memory.forget(controller);
+            markDirty(controller);
+        }
     }
 
     /**
@@ -889,6 +914,27 @@ public final class NetworkManager {
             r.link.send(accepted);
         }
         return accepted;
+    }
+
+    /**
+     * Main thread: energy offered to the Energy Input Adapter at {@code adapter}. Taken like the
+     * Controller's ({@link #acceptEnergy}) while the adapter is part of a running network and has its
+     * ports; whether the network has power does not matter, so an adapter can restart a dead network.
+     */
+    int acceptEnergyAt(BlockPos adapter, int max, boolean simulate) {
+        requireMainThread(level);
+        Running r = runningAt(adapter);
+        if (r == null || !r.topology.contains(adapter) || (r.ports != null && r.ports.disabled().contains(adapter))) {
+            return 0;
+        }
+        return acceptEnergy(r.controller, max, simulate);
+    }
+
+    /** Power of the network the block at {@code pos} is part of, if it is running. */
+    public Optional<PowerSnapshot<BlockPos>> powerAt(BlockPos pos) {
+        requireMainThread(level);
+        Running r = runningAt(pos);
+        return r == null ? Optional.empty() : Optional.of(r.link.snapshot());
     }
 
     /** Power of the network whose Controller is at {@code controller}, if it is running. */

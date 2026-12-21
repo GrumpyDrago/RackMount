@@ -51,3 +51,9 @@ server's ID, never on the item: moving a server between racks keeps its contents
 <RecipesFor id="rackmount:storage_rack" />
 
 <RecipesFor id="rackmount:item_storage_server_t1" />
+
+**Upgrading:** each tier above T1 is crafted from the tier below of the same kind in the centre. The
+new server keeps the old one's ID, so everything stored in it stays, and it holds the new tier's
+amount once it is back in a rack.
+
+<RecipesFor id="rackmount:item_storage_server_t2" />

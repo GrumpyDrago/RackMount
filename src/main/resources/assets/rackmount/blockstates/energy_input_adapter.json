@@ -1,0 +1,16 @@
+{
+  "variants": {
+    "status=offline": {
+      "model": "rackmount:block/energy_input_adapter_offline"
+    },
+    "status=online": {
+      "model": "rackmount:block/energy_input_adapter_online"
+    },
+    "status=no_power": {
+      "model": "rackmount:block/energy_input_adapter_no_power"
+    },
+    "status=no_port": {
+      "model": "rackmount:block/energy_input_adapter_no_port"
+    }
+  }
+}

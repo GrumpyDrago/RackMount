@@ -43,6 +43,10 @@ public final class RackmountBlockEntities {
             TYPES.register("security_rack", () -> BlockEntityType.Builder.of(
                     dev.rackmount.content.blockentity.SecurityRackBlockEntity::new, RackmountBlocks.SECURITY_RACK.get()).build(null));
 
+    public static final Supplier<BlockEntityType<dev.rackmount.content.blockentity.EnergyInputAdapterBlockEntity>> ENERGY_INPUT_ADAPTER =
+            TYPES.register("energy_input_adapter", () -> BlockEntityType.Builder.of(
+                    dev.rackmount.content.blockentity.EnergyInputAdapterBlockEntity::new, RackmountBlocks.ENERGY_INPUT_ADAPTER.get()).build(null));
+
     public static final Supplier<BlockEntityType<dev.rackmount.content.blockentity.AccessPointRackBlockEntity>> ACCESS_POINT_RACK =
             TYPES.register("access_point_rack", () -> BlockEntityType.Builder.of(
                     dev.rackmount.content.blockentity.AccessPointRackBlockEntity::new, RackmountBlocks.ACCESS_POINT_RACK.get()).build(null));

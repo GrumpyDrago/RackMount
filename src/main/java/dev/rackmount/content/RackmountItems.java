@@ -50,6 +50,7 @@ public final class RackmountItems {
             "interface_adapter", dev.rackmount.content.item.InterfaceAdapterItem::new, new Item.Properties());
     public static final DeferredItem<BlockItem> SECURITY_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.SECURITY_RACK);
     public static final DeferredItem<BlockItem> ACCESS_POINT_RACK = ITEMS.registerSimpleBlockItem(RackmountBlocks.ACCESS_POINT_RACK);
+    public static final DeferredItem<BlockItem> ENERGY_INPUT_ADAPTER = ITEMS.registerSimpleBlockItem(RackmountBlocks.ENERGY_INPUT_ADAPTER);
     public static final DeferredItem<dev.rackmount.content.item.AccessCardItem> ACCESS_CARD = ITEMS.registerItem("access_card",
             dev.rackmount.content.item.AccessCardItem::new, new Item.Properties().stacksTo(16));
     public static final DeferredItem<dev.rackmount.content.item.TeamAccessCardItem> TEAM_ACCESS_CARD = ITEMS.registerItem(
@@ -138,6 +139,7 @@ public final class RackmountItems {
                         output.accept(INFINITE_COBBLESTONE_SERVER.get());
                         output.accept(MACHINE_RACK.get());
                         output.accept(INTERFACE_ADAPTER.get());
+                        output.accept(ENERGY_INPUT_ADAPTER.get());
                         output.accept(SECURITY_RACK.get());
                         output.accept(ACCESS_POINT_RACK.get());
                         output.accept(ACCESS_CARD.get());

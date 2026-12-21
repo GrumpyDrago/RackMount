@@ -36,6 +36,7 @@ public final class RackmountConfig {
     public static final ModConfigSpec.LongValue BATTERY_T3;
     public static final ModConfigSpec.IntValue UPS_MODULE_SLOTS;
     public static final ModConfigSpec.IntValue RESTART_DELAY_TICKS;
+    public static final ModConfigSpec.IntValue POWER_AVERAGE_TICKS;
     public static final ModConfigSpec.LongValue STORAGE_RACK_IDLE;
     public static final ModConfigSpec.LongValue TERMINAL_IDLE;
 
@@ -69,6 +70,9 @@ public final class RackmountConfig {
     public static final ModConfigSpec.BooleanValue OPS_BYPASS_SECURITY;
     public static final ModConfigSpec.BooleanValue ALLOW_FAKE_PLAYER_BUILD;
     public static final ModConfigSpec.LongValue INTERFACE_ADAPTER_IDLE;
+    public static final ModConfigSpec.IntValue ENERGY_INPUT_ADAPTER_PORTS;
+    public static final ModConfigSpec.LongValue ENERGY_INPUT_ADAPTER_IDLE;
+    public static final ModConfigSpec.LongValue ENERGY_INPUT_ADAPTER_MAX_INPUT;
     public static final ModConfigSpec.IntValue INTERFACE_FLUID_BUFFER_MB;
     public static final ModConfigSpec.IntValue INTERFACE_EXPORT_TICKS;
     public static final ModConfigSpec.IntValue INTERFACE_IDLE_BACKOFF_TICKS;
@@ -170,6 +174,12 @@ public final class RackmountConfig {
         MACHINE_RACK_PORTS = b
                 .comment("Ports a Machine Rack uses.")
                 .defineInRange("machineRackPorts", 1, 0, 1_000);
+        ENERGY_INPUT_ADAPTER_PORTS = b
+                .comment("Ports an Energy Input Adapter uses.")
+                .defineInRange("energyInputAdapterPorts", 1, 0, 1_000);
+        ENERGY_INPUT_ADAPTER_MAX_INPUT = b
+                .comment("FE an Energy Input Adapter takes per tick at most (all its sides together). The pool's free space limits it too.")
+                .defineInRange("energyInputAdapterMaxInput", 1_000_000L, 1L, (long) Integer.MAX_VALUE);
         INTERFACE_ADAPTER_PORTS = b
                 .comment("Ports each Interface Adapter uses.")
                 .defineInRange("interfaceAdapterPorts", 1, 0, 1_000);
@@ -203,6 +213,9 @@ public final class RackmountConfig {
         RESTART_DELAY_TICKS = b
                 .comment("Ticks a rack shut down for lack of power waits before it may restart.")
                 .defineInRange("restartDelayTicks", 20, 0, 12_000);
+        POWER_AVERAGE_TICKS = b
+                .comment("Ticks a network's energy input and draw are averaged over for its power warning.")
+                .defineInRange("powerAverageTicks", 100, 1, 12_000);
         STORAGE_RACK_IDLE = b
                 .comment("Draw of a Storage Rack itself; each installed Storage Server adds its own draw.")
                 .defineInRange("storageRackIdle", 4L, 0L, 1_000_000L);
@@ -215,6 +228,9 @@ public final class RackmountConfig {
         INTERFACE_ADAPTER_IDLE = b
                 .comment("Draw of each Interface Adapter.")
                 .defineInRange("interfaceAdapterIdle", 8L, 0L, 1_000_000L);
+        ENERGY_INPUT_ADAPTER_IDLE = b
+                .comment("Draw of each Energy Input Adapter.")
+                .defineInRange("energyInputAdapterIdle", 0L, 0L, 1_000_000L);
         SECURITY_RACK_IDLE = b
                 .comment("Draw of a Security Rack.")
                 .defineInRange("securityRackIdle", 8L, 0L, 1_000_000L);

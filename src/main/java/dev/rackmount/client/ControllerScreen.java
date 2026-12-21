@@ -24,8 +24,8 @@ import net.neoforged.neoforge.network.PacketDistributor;
 public final class ControllerScreen extends AbstractContainerScreen<ControllerMenu> {
 
     private static final int ROW = 14;
-    private static final int LIST_TOP = 40;
-    private static final int LIST_ROWS = 9;
+    private static final int LIST_TOP = 48; // below three summary lines
+    private static final int LIST_ROWS = 8;
 
     private record Hit(int x, int y, int w, int h, Runnable action) {
         boolean contains(double mx, double my) {

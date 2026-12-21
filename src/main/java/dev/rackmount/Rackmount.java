@@ -40,6 +40,7 @@ public final class Rackmount {
         RackmountDataComponents.COMPONENTS.register(modBus);
         RackmountItems.ITEMS.register(modBus);
         RackmountMenus.MENUS.register(modBus);
+        dev.rackmount.content.RackmountRecipes.SERIALIZERS.register(modBus);
         modBus.addListener(Rackmount::registerCapabilities);
         modBus.addListener(RackmountPackets::register);
         RackmountItems.TABS.register(modBus);
@@ -71,11 +72,13 @@ public final class Rackmount {
         LOGGER.info("Rackmount loaded");
     }
 
-    /** The Controller is the network's only energy input (DESIGN.md §6.2). */
+    /** Energy enters a network through its Controller and its Energy Input Adapters (DESIGN.md §6.2). */
     private static void registerCapabilities(RegisterCapabilitiesEvent event) {
         event.registerBlock(Capabilities.EnergyStorage.BLOCK,
                 (level, pos, state, blockEntity, side) -> ControllerEnergy.of(level, pos),
                 RackmountBlocks.CONTROLLER.get());
+        event.registerBlockEntity(Capabilities.EnergyStorage.BLOCK, RackmountBlockEntities.ENERGY_INPUT_ADAPTER.get(),
+                (adapter, side) -> dev.rackmount.world.AdapterEnergy.of(adapter));
         // Interface Adapters: import from the block each one faces (DESIGN.md §14.3).
         event.registerBlockEntity(Capabilities.ItemHandler.BLOCK, RackmountBlockEntities.CABLE.get(), (cable, side) -> {
             var adapter = cable.adapter(side);
