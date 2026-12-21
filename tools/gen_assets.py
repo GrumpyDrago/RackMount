@@ -846,15 +846,131 @@ def main() -> int:
             "machine_item": item, "recipe_types": types, "handler": f"{NS}:{handler}",
             "ticks_per_operation": ticks, "energy_per_tick": energy, "idle_energy_per_tick": idle, "tier": tier})
 
+    write_recipes()
+
     # Empty 9x5x9 GameTest structure. 3955 = Minecraft 1.21.1 data version.
     structure = DATA / NS / "structure" / "empty.nbt"
     structure.parent.mkdir(parents=True, exist_ok=True)
     structure.write_bytes(empty_structure(9, 5, 9, 3955))
     # 21x4x21 for tests that need room (e.g. 100 separate controllers).
     (DATA / NS / "structure" / "empty_large.nbt").write_bytes(empty_structure(21, 4, 21, 3955))
+    # The benchmark's 38x6x10 area (dev only, DESIGN.md §16.3; size in benchmark/Benchmark.java).
+    bench = ROOT / "src" / "benchmark" / "resources" / "data" / "rackmount_benchmark" / "structure" / "bench.nbt"
+    bench.parent.mkdir(parents=True, exist_ok=True)
+    bench.write_bytes(empty_structure(38, 6, 10, 3955))
 
     print("assets generated under", RES)
     return 0
+
+
+# ---- crafting recipes (DESIGN.md §13) ------------------------------------------------------------
+# Vanilla materials only (common `c:` tags), so everything is craftable without other mods. Each
+# tier adds a harder material: T1 iron/copper/redstone, T2 gold/quartz, T3 diamond/amethyst,
+# T4 netherite/ender eyes. Storage Servers are never made from a lower tier (their contents live
+# in SavedData under the item's UUID, rule 6: an upgrade recipe would lose them).
+
+MATERIALS = {
+    "I": {"tag": "c:ingots/iron"}, "U": {"tag": "c:ingots/copper"}, "G": {"tag": "c:ingots/gold"},
+    "R": {"tag": "c:dusts/redstone"}, "B": {"tag": "c:storage_blocks/redstone"}, "Q": {"tag": "c:gems/quartz"},
+    "D": {"tag": "c:gems/diamond"}, "A": {"tag": "c:gems/amethyst"}, "N": {"tag": "c:ingots/netherite"},
+    "E": {"item": "minecraft:ender_eye"}, "W": {"tag": "c:glass_panes/colorless"},
+    "C": {"item": f"{NS}:cable"},
+}
+# Rack frames by tier; X = the rack's own part.
+RACK_FRAMES = {1: ["ICI", "IXI", "IRI"], 2: ["ICI", "GXG", "IRI"], 3: ["ICI", "DXD", "IRI"], 4: ["DCD", "IXI", "DND"]}
+RACKS = {  # name: (tier, part)
+    "machine_rack": (1, {"item": "minecraft:piston"}),
+    "storage_rack": (1, {"tag": "c:chests/wooden"}),
+    "switch_rack": (2, {"item": "minecraft:comparator"}),
+    "ups_rack": (2, {"tag": "c:storage_blocks/redstone"}),
+    "interface_rack": (2, {"item": "minecraft:hopper"}),
+    "security_rack": (2, {"item": "minecraft:observer"}),
+    "pattern_rack": (3, {"item": "minecraft:bookshelf"}),
+    "compute_rack": (3, {"item": "minecraft:crafter"}),
+    "access_point_rack": (4, {"item": "minecraft:ender_eye"}),
+}
+# Machine Servers: the real machine (M) in a shell of the type's tier.
+SERVER_SHELLS = {1: ["IRI", "IMI", "ICI"], 2: ["GRG", "IMI", "ICI"], 3: ["DRD", "IMI", "ICI"]}
+STORAGE_SHELLS = {1: ["IRI", "RXR", "III"], 2: ["GRG", "RXR", "GQG"], 3: ["DRD", "RXR", "DAD"], 4: ["DED", "RXR", "DND"]}
+STORAGE_CORES = {"item": {"tag": "c:chests/wooden"}, "fluid": {"tag": "c:buckets/empty"},
+                 "chemical": {"item": "mekanism:basic_chemical_tank"}}
+
+
+def mod_conditions(mods):
+    return [{"type": "neoforge:mod_loaded", "modid": m} for m in mods]
+
+
+def shaped(pattern, extra, result, count=1, components=None, mods=()):
+    keys = {}
+    for ch in "".join(pattern):
+        if ch != " ":
+            keys[ch] = extra[ch] if ch in extra else MATERIALS[ch]
+    out = {"id": result, "count": count}
+    if components:
+        out["components"] = components
+    recipe = {}
+    if mods:
+        recipe["neoforge:conditions"] = mod_conditions(mods)
+    recipe.update({"type": "minecraft:crafting_shaped", "category": "misc", "pattern": pattern, "key": keys,
+                   "result": out})
+    return recipe
+
+
+def shapeless(ingredients, result, count=1):
+    return {"type": "minecraft:crafting_shapeless", "category": "misc", "ingredients": ingredients,
+            "result": {"id": result, "count": count}}
+
+
+def write_recipes():
+    folder = DATA / NS / "recipe"
+    if folder.exists():  # regenerate from scratch: renamed recipes must not linger
+        for old in sorted(folder.rglob("*.json")):
+            old.unlink()
+    recipes = {
+        # Controller costs more than a few real machines (§13), so players build real machines first.
+        "controller": shaped(["IGI", "BDB", "IGI"], {}, f"{NS}:controller"),
+        "cable": shaped(["UUU", "RRR", "UUU"], {}, f"{NS}:cable", 8),
+        "terminal": shaped(["IWI", "RCR", "III"], {}, f"{NS}:terminal"),
+        "pattern_terminal": shapeless([{"item": f"{NS}:terminal"}, {"item": "minecraft:crafting_table"},
+                                       MATERIALS["D"]], f"{NS}:pattern_terminal"),
+        "wireless_terminal": shaped(["IEI", "ITI", "IDI"], {"T": {"item": f"{NS}:terminal"}}, f"{NS}:wireless_terminal"),
+        "network_tool": shaped(["I I", " R ", " I "], {}, f"{NS}:network_tool"),
+        "access_card": shapeless([{"item": "minecraft:paper"}, MATERIALS["G"], MATERIALS["R"]], f"{NS}:access_card"),
+        "blank_pattern": shaped(["WRW", "WQW", "III"], {}, f"{NS}:blank_pattern", 2),
+        # Cables: 8 of any color + a dye recolor them; + a water bucket washes the color out.
+        "cable_uncolored": shaped(["CCC", "CXC", "CCC"], {"C": {"tag": f"{NS}:cables"}, "X": {"item": "minecraft:water_bucket"}},
+                                  f"{NS}:cable", 8),
+    }
+    for color in COLORS:
+        recipes[f"{color}_cable"] = shaped(["CCC", "CXC", "CCC"], {"C": {"tag": f"{NS}:cables"}, "X": {"tag": f"c:dyes/{color}"}},
+                                           f"{NS}:{color}_cable", 8)
+    for name, (tier, part) in RACKS.items():
+        recipes[name] = shaped(RACK_FRAMES[tier], {"X": part}, f"{NS}:{name}")
+    # Battery, Memory and Co-processor modules: each tier is made from the one below (they hold no data).
+    battery_parts = [{"tag": "c:storage_blocks/redstone"}, {"item": f"{NS}:battery_module_t1"}, {"item": f"{NS}:battery_module_t2"}]
+    for tier, shell in {1: ["URU", "RXR", "URU"], 2: ["GRG", "RXR", "GRG"], 3: ["DRD", "RXR", "DRD"]}.items():
+        recipes[f"battery_module_t{tier}"] = shaped(shell, {"X": battery_parts[tier - 1]}, f"{NS}:battery_module_t{tier}")
+    memory_parts = [{"tag": "c:storage_blocks/redstone"}, {"item": f"{NS}:memory_module_t1"}, {"item": f"{NS}:memory_module_t2"}]
+    for tier, shell in {1: ["RQR", "QXQ", "RQR"], 2: ["RGR", "GXG", "RGR"], 3: ["RDR", "DXD", "RDR"]}.items():
+        recipes[f"memory_module_t{tier}"] = shaped(shell, {"X": memory_parts[tier - 1]}, f"{NS}:memory_module_t{tier}")
+    coprocessor_parts = [{"item": "minecraft:comparator"}, {"item": f"{NS}:coprocessor_t1"}, {"item": f"{NS}:coprocessor_t2"}]
+    for tier, shell in {1: ["RGR", "GXG", "RGR"], 2: ["RDR", "DXD", "RDR"], 3: ["RDR", "AXA", "RNR"]}.items():
+        recipes[f"coprocessor_t{tier}"] = shaped(shell, {"X": coprocessor_parts[tier - 1]}, f"{NS}:coprocessor_t{tier}")
+    for kind, core in STORAGE_CORES.items():
+        mods = ["mekanism"] if kind == "chemical" else []
+        for tier, shell in STORAGE_SHELLS.items():
+            name = f"{kind}_storage_server_t{tier}"
+            recipes[name] = shaped(shell, {"X": core}, f"{NS}:{name}", mods=mods)
+    # One Machine Server recipe per built-in server type, from its JSON (machine item, tier, mods).
+    types = DATA / NS / "rackmount" / "server_type"
+    for path in sorted(types.glob("*.json")):
+        t = json.loads(path.read_text(encoding="utf-8"))
+        recipes[f"machine_server/{path.stem}"] = shaped(
+            SERVER_SHELLS[t["tier"]], {"M": {"item": t["machine_item"]}}, f"{NS}:machine_server",
+            components={f"{NS}:server_type": f"{NS}:{path.stem}"}, mods=t.get("required_mods", []))
+    for name, recipe in recipes.items():
+        write_json(folder / f"{name}.json", recipe)
+    write_json(DATA / NS / "tags" / "item" / "cables.json", {"replace": False, "values": [f"{NS}:{c}" for c in CABLES]})
 
 
 if __name__ == "__main__":

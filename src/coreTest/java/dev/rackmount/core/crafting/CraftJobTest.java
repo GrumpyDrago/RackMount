@@ -26,6 +26,36 @@ class CraftJobTest {
         return CraftJob.start(1, plan);
     }
 
+    /** The main thread skips unchanged jobs (DESIGN.md §16.6): every change must change the version. */
+    @Test
+    void everyChangeChangesTheVersion() {
+        CraftJob<String, String> job = sticksJob();
+        java.util.function.LongSupplier v = job::version;
+        long before = v.getAsLong();
+        assertEquals(0, job.possible(1, Map.of("planks", 2L), 64));
+        assertEquals(0, job.claim(1, Map.of("planks", 2L), 1), "nothing to claim");
+        assertEquals(before, v.getAsLong(), "queries and failed claims change nothing");
+        long c = job.claim(0, Map.of("log", 1L), 1);
+        assertTrue(v.getAsLong() != before, "claim");
+        before = v.getAsLong();
+        job.finish(c, 1, Map.of("planks", 4L));
+        assertTrue(v.getAsLong() != before, "finish");
+        before = v.getAsLong();
+        long c2 = job.claim(1, Map.of("planks", 2L), 1);
+        before = v.getAsLong();
+        job.release(c2);
+        assertTrue(v.getAsLong() != before, "release");
+        before = v.getAsLong();
+        job.putBack("log", 1);
+        assertTrue(v.getAsLong() != before, "putBack");
+        before = v.getAsLong();
+        job.cancel();
+        assertTrue(v.getAsLong() != before, "cancel");
+        before = v.getAsLong();
+        job.takeBuffer();
+        assertTrue(v.getAsLong() != before, "takeBuffer");
+    }
+
     @Test
     void runsToTheEnd() {
         CraftJob<String, String> job = sticksJob();
@@ -93,6 +123,7 @@ class CraftJobTest {
             Map<String, Long> made = new HashMap<>();
             Map<String, Long> used = new HashMap<>();
             List<Long> open = new ArrayList<>();
+            Map<Long, Integer> claimStep = new HashMap<>();
             for (int i = 0; i < 60; i++) {
                 int step = random.nextInt(2);
                 Map<String, Long> per = step == 0 ? Map.of("log", 1L) : Map.of("planks", 2L);
@@ -103,22 +134,24 @@ class CraftJobTest {
                         long id = job.claim(step, per, n);
                         if (id > 0) {
                             open.add(id);
+                            claimStep.put(id, step);
                         }
                     }
                     case 1, 2 -> {
                         if (!open.isEmpty()) {
                             long id = open.get(random.nextInt(open.size()));
                             long left = job.opsLeft(id);
-                            // Find which step this claim is by its inputs: we track by trying finish.
-                            Map<String, Long> before = job.contents();
-                            long n = job.finish(id, 1 + random.nextInt(2), Map.of());
-                            Map<String, Long> after = job.contents();
-                            // Work out what was used from the difference and add the right outputs back.
+                            // The claim's step says which inputs it used and which outputs it makes.
+                            // Half the time the outputs come with the finish, else they are put back after.
+                            boolean logs = claimStep.get(id) == 0;
+                            Map<String, Long> o = logs ? Map.of("planks", 4L) : Map.of("stick", 4L);
+                            boolean direct = random.nextBoolean();
+                            long n = job.finish(id, 1 + random.nextInt(2), direct ? o : Map.of());
                             if (n > 0) {
-                                boolean logs = before.getOrDefault("log", 0L) > after.getOrDefault("log", 0L);
-                                Map<String, Long> o = logs ? Map.of("planks", 4L) : Map.of("stick", 4L);
                                 o.forEach((k, v) -> {
-                                    job.putBack(k, v * n);
+                                    if (!direct) {
+                                        job.putBack(k, v * n);
+                                    }
                                     made.merge(k, v * n, Long::sum);
                                 });
                                 (logs ? Map.of("log", 1L) : Map.of("planks", 2L))
@@ -140,10 +173,18 @@ class CraftJobTest {
                 used.forEach((k, v) -> expected.merge(k, -v, Long::sum));
                 expected.values().removeIf(v -> v == 0);
                 assertEquals(expected, job.contents(), "round " + round + " step " + i);
+                assertEquals(job.contents().values().stream().mapToLong(Long::longValue).sum(), job.heldCount(),
+                        "heldCount is the sum of contents, round " + round + " step " + i);
                 for (CraftJob.Step<String, String> st : job.steps()) {
                     assertTrue(st.inFlight() >= 0 && st.remaining() >= st.inFlight());
                 }
             }
+            long before = job.heldCount();
+            job.cancel();
+            assertEquals(before, job.heldCount(), "cancelling moves batches to the buffer");
+            Map<String, Long> taken = job.takeBuffer();
+            assertEquals(before, taken.values().stream().mapToLong(Long::longValue).sum());
+            assertEquals(0, job.heldCount(), "nothing held after taking the buffer");
         }
     }
 }

@@ -67,8 +67,19 @@ public final class CraftingJobs extends SavedData {
     private final Map<NetworkKey, Network> networks = new LinkedHashMap<>();
 
     public static CraftingJobs get(MinecraftServer server) {
-        return server.overworld().getDataStorage().computeIfAbsent(new Factory<>(CraftingJobs::new, CraftingJobs::load), NAME);
+        CraftingJobs jobs = cached;
+        if (jobs != null && cachedFor == server) {
+            return jobs; // asked every tick by every network (DESIGN.md §16.6)
+        }
+        jobs = server.overworld().getDataStorage().computeIfAbsent(new Factory<>(CraftingJobs::new, CraftingJobs::load), NAME);
+        cached = jobs;
+        cachedFor = server;
+        return jobs;
     }
+
+    /** Main thread only: the instance of the running server (a new server loads its own). */
+    private static CraftingJobs cached;
+    private static MinecraftServer cachedFor;
 
     public List<Entry> jobs(NetworkKey key) {
         Network n = networks.get(key);

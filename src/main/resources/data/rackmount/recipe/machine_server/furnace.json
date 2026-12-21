@@ -1,0 +1,30 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "IRI",
+    "IMI",
+    "ICI"
+  ],
+  "key": {
+    "I": {
+      "tag": "c:ingots/iron"
+    },
+    "R": {
+      "tag": "c:dusts/redstone"
+    },
+    "M": {
+      "item": "minecraft:furnace"
+    },
+    "C": {
+      "item": "rackmount:cable"
+    }
+  },
+  "result": {
+    "id": "rackmount:machine_server",
+    "count": 1,
+    "components": {
+      "rackmount:server_type": "rackmount:furnace"
+    }
+  }
+}

@@ -1,0 +1,456 @@
+package dev.rackmount.benchmark;
+
+import com.mojang.logging.LogUtils;
+import dev.rackmount.world.RuntimeService;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.concurrent.locks.LockSupport;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.function.Supplier;
+import net.minecraft.core.BlockPos;
+import net.minecraft.gametest.framework.GameTest;
+import net.minecraft.gametest.framework.GameTestHelper;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.world.level.GameRules;
+import net.minecraft.world.level.block.Blocks;
+import net.neoforged.bus.api.EventPriority;
+import net.neoforged.fml.ModList;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
+import net.neoforged.neoforge.gametest.GameTestHolder;
+import net.neoforged.neoforge.gametest.PrefixGameTestTemplate;
+import org.slf4j.Logger;
+
+/**
+ * The benchmark (DESIGN.md §16.3), run by {@code gradlew runBenchmarkServer}: 32 machines enrich
+ * iron ore continuously, as Mekanism Enrichment Chambers with AE2 buses (Scenario A), with Refined
+ * Storage exporters and importers (A again) and as Rackmount Machine Racks run by one crafting job
+ * (Scenario B). <b>Target:</b> Rackmount's main-thread time per item made is at most
+ * {@value #TARGET} of each Scenario A's, at the same throughput.
+ *
+ * <p>Method. One GameTest runs the setups one after another in the same place (GameTest batches
+ * run in no fixed order), {@value #DEFAULT_ROUNDS} rounds of all of them. A tick's main-thread time
+ * runs from {@link ServerTickEvent.Pre} to {@link ServerTickEvent.Post} (the whole server tick);
+ * driving the benchmark happens before the timed part. Between ticks every setup gets the same idle
+ * gap, in which network threads run what they have queued (a real server sleeps until the next
+ * tick; the GameTest server would not). For each setup: the empty area is timed, the setup is built
+ * and made ready, warms up (long the first time, so the JIT has compiled the setup's code before
+ * anything is timed), is timed, is cleared, and the empty area is timed again. Its cost is its trimmed mean tick time (slowest 1%
+ * left out) minus the mean of the two empty timings, so drift in the server's own work cancels.
+ * The verdict uses the median cost over the rounds. Vanilla's own background work (random ticks,
+ * spawning, weather, day cycle, spawn chunks) is switched off first: it is the same for every setup
+ * and would only add noise.
+ *
+ * <p>Carries {@code @GameTestHolder} in its own template namespace, enabled only in the benchmark
+ * run; it names no class of another mod (those live in compat packages and load only here).
+ */
+@GameTestHolder(Benchmark.NS)
+@PrefixGameTestTemplate(false)
+public final class Benchmark {
+
+    static final String NS = "rackmount_benchmark";
+    private static final Logger LOGGER = LogUtils.getLogger();
+
+    /** DESIGN.md §16.3. */
+    static final double TARGET = 0.25;
+    /** "The same throughput": Rackmount makes at least this share of each comparison's items. */
+    static final double SAME_THROUGHPUT = 0.85;
+    /** A setup that makes less than this share of its ideal rate is broken, not slow. */
+    static final double MIN_OF_IDEAL = 0.75;
+
+    static final int DEFAULT_ROUNDS = 3;
+    static final int ROUNDS = Integer.getInteger("rackmount.benchmark.rounds", DEFAULT_ROUNDS);
+    /** Before the first setup: the JIT compiles the server's hot paths and chunks settle. */
+    static final int JIT_WARMUP_TICKS = 3_000;
+    static final int EMPTY_TICKS = 1_200;
+    static final int READY_TIMEOUT = 1_200;
+    static final int WARMUP_TICKS = 600;
+    /** A setup's first warm-up: code run once per operation (every 200 ticks per machine) needs long to be compiled. */
+    static final int FIRST_WARMUP_TICKS = 12_000;
+    /** Longer with -PmeasureTicks (profiling needs more samples than the second this takes). */
+    static final int MEASURE_TICKS = Integer.getInteger("rackmount.benchmark.measureTicks", 6_000);
+    /** Idle time between ticks ({@link #idleGap}); -PgapMicros changes it. */
+    static final long GAP_NANOS = Long.getLong("rackmount.benchmark.gapMicros", 1_000) * 1_000;
+    static final int SETTLE_TICKS = 200;
+    static final int SAMPLE_EVERY = 100;
+    /** 32 machines, 2 dust per operation, 200 ticks per operation. */
+    static final double IDEAL_PER_TICK = 32 * 2 / 200.0;
+    /** Ore for the comparisons: their buses fill each machine's input slot (64) besides processing. */
+    static final long BUS_ORE = 8_192;
+    /** Ore for Rackmount: two 64-operation batches per rack (the job outlasts any window). */
+    static final long JOB_ORE = 2 * 32 * 64;
+
+    /** The bench structure's size (src/benchmark/resources, generated by tools/gen_assets.py). */
+    static final int SIZE_X = 38;
+    static final int SIZE_Y = 6;
+    static final int SIZE_Z = 10;
+
+    private Benchmark() {
+    }
+
+    @GameTest(template = "bench", batch = "benchmark", timeoutTicks = 2_000_000)
+    public static void oreProcessing(GameTestHelper h) {
+        if (!ModList.get().isLoaded("mekanism")) {
+            h.fail("the benchmark needs Mekanism");
+            return;
+        }
+        String only = System.getProperty("rackmount.benchmark.only");
+        Map<String, Supplier<Scenario>> setups = new LinkedHashMap<>();
+        if (ModList.get().isLoaded("ae2")) {
+            setups.put("ae2", () -> new dev.rackmount.compat.ae2.Ae2Scenario(BUS_ORE));
+        }
+        if (ModList.get().isLoaded("refinedstorage")) {
+            setups.put("refinedstorage", () -> new dev.rackmount.compat.refinedstorage.RefinedStorageScenario(BUS_ORE));
+        }
+        if (setups.isEmpty() && only == null) {
+            h.fail("the benchmark needs AE2 or Refined Storage to compare with");
+            return;
+        }
+        setups.put("rackmount", () -> new RackmountScenario(JOB_ORE));
+        if (only != null) {
+            setups.keySet().retainAll(List.of(only)); // profiling one setup: no comparison, no verdict
+        }
+        quiet(h.getLevel().getServer());
+        listen();
+        current = new Run(h, List.copyOf(setups.values()), only == null);
+    }
+
+    /** Switches off vanilla's background work, which is the same for every setup. */
+    private static void quiet(MinecraftServer server) {
+        GameRules rules = server.getGameRules();
+        rules.getRule(GameRules.RULE_RANDOMTICKING).set(0, server);
+        rules.getRule(GameRules.RULE_DOMOBSPAWNING).set(false, server);
+        rules.getRule(GameRules.RULE_DAYLIGHT).set(false, server);
+        rules.getRule(GameRules.RULE_WEATHER_CYCLE).set(false, server);
+        rules.getRule(GameRules.RULE_DO_PATROL_SPAWNING).set(false, server);
+        rules.getRule(GameRules.RULE_DO_TRADER_SPAWNING).set(false, server);
+        rules.getRule(GameRules.RULE_SPAWN_CHUNK_RADIUS).set(0, server);
+    }
+
+    // ---- timing --------------------------------------------------------------------------------------
+
+    private static Run current;
+    private static boolean listening;
+    private static long tickStart;
+
+    private static void listen() {
+        if (listening) {
+            return;
+        }
+        listening = true;
+        NeoForge.EVENT_BUS.addListener(EventPriority.HIGHEST, false, ServerTickEvent.Pre.class, e -> {
+            Run run = current;
+            if (run != null) {
+                run.step();
+            }
+            tickStart = System.nanoTime();
+        });
+        NeoForge.EVENT_BUS.addListener(EventPriority.LOWEST, false, ServerTickEvent.Post.class, e -> {
+            long end = System.nanoTime();
+            Run run = current;
+            if (run != null) {
+                run.record(end - tickStart);
+            }
+            idleGap(e.getServer(), end);
+        });
+    }
+
+    /**
+     * The time between ticks, outside the timed window, the same for every setup and the empty area: a
+     * real server sleeps until the next 50 ms tick, but the GameTest server does not wait at all. Without
+     * this, a setup with work on other threads would wait for them inside its ticks and the others
+     * would run with hot caches back to back. The network threads run here what they have queued (on
+     * a real server they would within their poll time, while the main thread sleeps).
+     */
+    private static void idleGap(net.minecraft.server.MinecraftServer server, long from) {
+        RuntimeService.get(server).settleNetworkThreads(20_000_000L);
+        long until = from + GAP_NANOS;
+        while (System.nanoTime() < until) {
+            LockSupport.parkNanos(50_000);
+        }
+    }
+
+    /** Trimmed mean: the slowest 1% of ticks (GC pauses, other processes) left out. */
+    static double trimmedMean(long[] samples, int n) {
+        long[] s = Arrays.copyOf(samples, n);
+        Arrays.sort(s);
+        int keep = Math.max(1, n - n / 100);
+        double sum = 0;
+        for (int i = 0; i < keep; i++) {
+            sum += s[i];
+        }
+        return sum / keep;
+    }
+
+    static double median(List<Double> values) {
+        List<Double> s = new ArrayList<>(values);
+        s.sort(Double::compare);
+        int n = s.size();
+        return n % 2 == 1 ? s.get(n / 2) : (s.get(n / 2 - 1) + s.get(n / 2)) / 2;
+    }
+
+    /** One round of one setup. */
+    record Round(double emptyBefore, double tickNanos, double emptyAfter, long produced, int ticks, String extra) {
+
+        double costNanos() {
+            return tickNanos - (emptyBefore + emptyAfter) / 2;
+        }
+
+        double perTick() {
+            return produced / (double) ticks;
+        }
+    }
+
+    /** A setup over all rounds. */
+    record Result(String name, List<Round> rounds) {
+
+        double costNanos() {
+            return Math.max(0, median(rounds.stream().map(Round::costNanos).toList()));
+        }
+
+        double minCost() {
+            return rounds.stream().mapToDouble(Round::costNanos).min().orElse(0);
+        }
+
+        double maxCost() {
+            return rounds.stream().mapToDouble(Round::costNanos).max().orElse(0);
+        }
+
+        double perTick() {
+            return median(rounds.stream().map(Round::perTick).toList());
+        }
+
+        /** Main-thread time per item made. */
+        double nanosPerItem() {
+            return perTick() == 0 ? Double.POSITIVE_INFINITY : costNanos() / perTick();
+        }
+
+        String extra() {
+            return rounds.isEmpty() ? "" : rounds.get(rounds.size() - 1).extra();
+        }
+    }
+
+    private enum Phase { JIT, EMPTY_BEFORE, READY, WARMUP, MEASURE, SETTLE, EMPTY_AFTER }
+
+    /** The benchmark's progress, stepped once per server tick. */
+    private static final class Run {
+        private final GameTestHelper h;
+        private final List<Supplier<Scenario>> setups;
+        private final boolean verdict;
+        private final List<List<Round>> rounds = new ArrayList<>();
+        private final List<String> names = new ArrayList<>();
+        private final long[] samples = new long[Math.max(EMPTY_TICKS, MEASURE_TICKS) + 2];
+        private int count;
+        private int round;
+        private int index;
+        private Scenario scenario;
+        private Phase phase = Phase.JIT;
+        private int ticks;
+        private double emptyBefore;
+        private double timed;
+        private long producedAtStart;
+        private long produced;
+        private int timedTicks;
+        private String waitingFor = "";
+
+        Run(GameTestHelper h, List<Supplier<Scenario>> setups, boolean verdict) {
+            this.h = h;
+            this.setups = setups;
+            this.verdict = verdict;
+            for (Supplier<Scenario> s : setups) {
+                rounds.add(new ArrayList<>());
+                names.add(s.get().name());
+            }
+            LOGGER.info("Benchmark: {} setups, {} rounds, {} ticks timed each", setups.size(), ROUNDS, MEASURE_TICKS);
+        }
+
+        void record(long nanos) {
+            if ((phase == Phase.EMPTY_BEFORE || phase == Phase.MEASURE || phase == Phase.EMPTY_AFTER) && count < samples.length) {
+                samples[count++] = nanos;
+            }
+        }
+
+        void step() {
+            try {
+                advance();
+            } catch (RuntimeException e) {
+                current = null;
+                LOGGER.error("Benchmark failed in {} ({})", names.get(index), phase, e);
+                fail(names.get(index) + " (" + phase + "): " + e.getMessage());
+            }
+        }
+
+        private void advance() {
+            ticks++;
+            switch (phase) {
+                case JIT -> {
+                    if (ticks > JIT_WARMUP_TICKS) {
+                        LOGGER.info("Benchmark: {} chunks loaded", h.getLevel().getChunkSource().getLoadedChunksCount());
+                        start();
+                    }
+                }
+                case EMPTY_BEFORE -> {
+                    if (ticks > EMPTY_TICKS) {
+                        emptyBefore = trimmedMean(samples, count);
+                        scenario.build(h);
+                        next(Phase.READY);
+                    }
+                }
+                case READY -> {
+                    String w = scenario.waiting(h);
+                    if (w == null) {
+                        next(Phase.WARMUP);
+                    } else if (ticks > READY_TIMEOUT) {
+                        throw new IllegalStateException("not ready after " + READY_TIMEOUT + " ticks: " + w);
+                    } else if (!w.equals(waitingFor)) {
+                        waitingFor = w;
+                        LOGGER.debug("Benchmark: {} waiting: {}", scenario.name(), w);
+                    }
+                }
+                case WARMUP -> {
+                    if (ticks > (round == 0 ? FIRST_WARMUP_TICKS : WARMUP_TICKS)) {
+                        producedAtStart = scenario.produced(h);
+                        next(Phase.MEASURE);
+                    }
+                }
+                case MEASURE -> {
+                    if (ticks % SAMPLE_EVERY == 0) {
+                        scenario.sample(h);
+                    }
+                    if (ticks > MEASURE_TICKS) {
+                        timed = trimmedMean(samples, count);
+                        timedTicks = count;
+                        produced = scenario.produced(h) - producedAtStart;
+                        scenario.clear(h);
+                        clearArea();
+                        next(Phase.SETTLE);
+                    }
+                }
+                case SETTLE -> {
+                    if (ticks > SETTLE_TICKS) {
+                        next(Phase.EMPTY_AFTER);
+                    }
+                }
+                case EMPTY_AFTER -> {
+                    if (ticks > EMPTY_TICKS) {
+                        Round r = new Round(emptyBefore, timed, trimmedMean(samples, count), produced, timedTicks, scenario.extra());
+                        rounds.get(index).add(r);
+                        LOGGER.info("Benchmark: round {} {}: {}", round + 1, scenario.name(), line(r));
+                        index++;
+                        if (index == setups.size()) {
+                            index = 0;
+                            round++;
+                        }
+                        if (round == ROUNDS) {
+                            current = null;
+                            finish();
+                        } else {
+                            start();
+                        }
+                    }
+                }
+            }
+        }
+
+        private void start() {
+            scenario = setups.get(index).get();
+            next(Phase.EMPTY_BEFORE);
+        }
+
+        private void next(Phase p) {
+            phase = p;
+            ticks = 0;
+            count = 0;
+            waitingFor = "";
+        }
+
+        private void clearArea() {
+            for (int x = 0; x < SIZE_X; x++) {
+                for (int y = 0; y < SIZE_Y; y++) {
+                    for (int z = 0; z < SIZE_Z; z++) {
+                        h.setBlock(new BlockPos(x, y, z), Blocks.AIR);
+                    }
+                }
+            }
+            h.killAllEntities();
+        }
+
+        private void finish() {
+            List<Result> results = new ArrayList<>();
+            for (int i = 0; i < setups.size(); i++) {
+                results.add(new Result(names.get(i), rounds.get(i)));
+            }
+            List<String> problems = new ArrayList<>();
+            StringBuilder out = new StringBuilder("# Rackmount benchmark (DESIGN.md §16.3)\n\n")
+                    .append("32 machines enriching iron ore (1 ore -> 2 dust, 200 ticks per operation). ").append(ROUNDS)
+                    .append(" rounds; each setup timed for ").append(MEASURE_TICKS).append(" ticks after ").append(WARMUP_TICKS).append(" (first round ").append(FIRST_WARMUP_TICKS).append(")")
+                    .append(" ticks of warm-up, ").append(GAP_NANOS / 1000).append(" µs idle between ticks. ")
+                    .append("Cost = trimmed mean server tick time minus the empty area's (timed before and after); ")
+                    .append("median over the rounds, range in brackets.\n\n")
+                    .append("| Setup | Main-thread cost µs/tick | Dust / 1000 ticks | Cost µs per dust | Notes |\n")
+                    .append("|---|---|---|---|---|\n");
+            for (Result r : results) {
+                out.append(String.format(Locale.ROOT, "| %s | %s [%s .. %s] | %.0f | %.3f | %s |\n", r.name(),
+                        micros(r.costNanos()), micros(r.minCost()), micros(r.maxCost()), r.perTick() * 1000,
+                        r.nanosPerItem() / 1_000.0, r.extra()));
+                if (r.perTick() < MIN_OF_IDEAL * IDEAL_PER_TICK) {
+                    problems.add(String.format(Locale.ROOT, "%s made %.0f dust per 1000 ticks, ideal %.0f", r.name(),
+                            r.perTick() * 1000, IDEAL_PER_TICK * 1000));
+                }
+            }
+            out.append('\n');
+            if (verdict) {
+                Result rackmount = results.get(results.size() - 1);
+                for (Result a : results.subList(0, results.size() - 1)) {
+                    double ratio = rackmount.nanosPerItem() / a.nanosPerItem();
+                    boolean same = rackmount.perTick() >= SAME_THROUGHPUT * a.perTick();
+                    out.append(String.format(Locale.ROOT, "- Rackmount vs %s: %.1f%% of its main-thread time per item "
+                                    + "(target <= %.0f%%), %.0f%% of its throughput: %s\n", a.name(), ratio * 100, TARGET * 100,
+                            rackmount.perTick() / a.perTick() * 100, ratio <= TARGET && same ? "PASS" : "FAIL"));
+                    if (ratio > TARGET) {
+                        problems.add(String.format(Locale.ROOT, "Rackmount takes %.1f%% of %s's main-thread time per item",
+                                ratio * 100, a.name()));
+                    }
+                    if (!same) {
+                        problems.add("Rackmount's throughput is below " + a.name() + "'s");
+                    }
+                }
+            }
+            String report = out.toString();
+            LOGGER.info("Benchmark results:\n{}", report);
+            try {
+                Path file = h.getLevel().getServer().getServerDirectory().resolve("benchmark-results.md");
+                Files.writeString(file, report);
+                LOGGER.info("Benchmark results written to {}", file.toAbsolutePath());
+            } catch (IOException e) {
+                LOGGER.warn("Could not write the benchmark results", e);
+            }
+            if (problems.isEmpty()) {
+                h.succeed();
+            } else {
+                fail(String.join("; ", problems));
+            }
+        }
+
+        /** Fails the test from the test runner (a tick listener must not throw). */
+        private void fail(String message) {
+            h.runAfterDelay(1, () -> h.fail(message));
+        }
+    }
+
+    private static String micros(double nanos) {
+        return String.format(Locale.ROOT, "%.1f", nanos / 1_000.0);
+    }
+
+    private static String line(Round r) {
+        return String.format(Locale.ROOT, "empty %s / %s µs/tick, timed %s µs/tick, cost %s µs/tick, %d dust in %d ticks %s",
+                micros(r.emptyBefore()), micros(r.emptyAfter()), micros(r.tickNanos()), micros(r.costNanos()), r.produced(),
+                r.ticks(), r.extra());
+    }
+}

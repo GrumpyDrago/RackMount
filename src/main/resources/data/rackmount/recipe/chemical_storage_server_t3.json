@@ -1,0 +1,33 @@
+{
+  "neoforge:conditions": [
+    {
+      "type": "neoforge:mod_loaded",
+      "modid": "mekanism"
+    }
+  ],
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "DRD",
+    "RXR",
+    "DAD"
+  ],
+  "key": {
+    "D": {
+      "tag": "c:gems/diamond"
+    },
+    "R": {
+      "tag": "c:dusts/redstone"
+    },
+    "X": {
+      "item": "mekanism:basic_chemical_tank"
+    },
+    "A": {
+      "tag": "c:gems/amethyst"
+    }
+  },
+  "result": {
+    "id": "rackmount:chemical_storage_server_t3",
+    "count": 1
+  }
+}

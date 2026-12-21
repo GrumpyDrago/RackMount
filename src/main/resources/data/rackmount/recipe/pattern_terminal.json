@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shapeless",
+  "category": "misc",
+  "ingredients": [
+    {
+      "item": "rackmount:terminal"
+    },
+    {
+      "item": "minecraft:crafting_table"
+    },
+    {
+      "tag": "c:gems/diamond"
+    }
+  ],
+  "result": {
+    "id": "rackmount:pattern_terminal",
+    "count": 1
+  }
+}

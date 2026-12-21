@@ -1,0 +1,30 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "DCD",
+    "IXI",
+    "DND"
+  ],
+  "key": {
+    "D": {
+      "tag": "c:gems/diamond"
+    },
+    "C": {
+      "item": "rackmount:cable"
+    },
+    "I": {
+      "tag": "c:ingots/iron"
+    },
+    "X": {
+      "item": "minecraft:ender_eye"
+    },
+    "N": {
+      "tag": "c:ingots/netherite"
+    }
+  },
+  "result": {
+    "id": "rackmount:access_point_rack",
+    "count": 1
+  }
+}

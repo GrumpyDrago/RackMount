@@ -1,0 +1,30 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "ICI",
+    "DXD",
+    "IRI"
+  ],
+  "key": {
+    "I": {
+      "tag": "c:ingots/iron"
+    },
+    "C": {
+      "item": "rackmount:cable"
+    },
+    "D": {
+      "tag": "c:gems/diamond"
+    },
+    "X": {
+      "item": "minecraft:crafter"
+    },
+    "R": {
+      "tag": "c:dusts/redstone"
+    }
+  },
+  "result": {
+    "id": "rackmount:compute_rack",
+    "count": 1
+  }
+}

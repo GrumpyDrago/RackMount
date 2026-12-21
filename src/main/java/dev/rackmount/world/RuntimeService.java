@@ -81,10 +81,12 @@ public final class RuntimeService {
 
     private RuntimeService(MinecraftServer server) {
         this.server = server;
-        this.runtime = new NetworkRuntime<>(RackmountConfig.NETWORK_THREADS.get(),
-                RackmountConfig.MAX_CATCH_UP_TICKS.get(), "Rackmount-Network",
+        int catchUp = RackmountConfig.MAX_CATCH_UP_TICKS.get();
+        this.runtime = new NetworkRuntime<>(RackmountConfig.NETWORK_THREADS.get(), catchUp,
+                TimeUnit.MILLISECONDS.toNanos(RackmountConfig.NETWORK_POLL_MILLIS.get()),
+                TimeUnit.MILLISECONDS.toNanos(RackmountConfig.NETWORK_SLEEP_AFTER_MILLIS.get()), "Rackmount-Network",
                 RackNetwork::tick,
-                t -> LOGGER.error("Error in a network task", t));
+                t -> LOGGER.error("Error in a network task", t), System::nanoTime);
         this.registry = StorageRegistry.get(server);
         this.registry.setBeforeSave(this::collectSnapshots);
         LOGGER.info("Rackmount network runtime started with {} threads", runtime.threadCount());
@@ -253,10 +255,24 @@ public final class RuntimeService {
      * so it never shows in {@link #mainThreadNanos()}. Waits at most {@code maxMillis}.
      */
     void paceForTests(long maxMillis) {
-        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(maxMillis);
-        while (runtime.queuedTasks() > 0 && System.nanoTime() < deadline) {
+        settleNetworkThreads(TimeUnit.MILLISECONDS.toNanos(maxMillis));
+    }
+
+    /**
+     * Tests and the benchmark, between ticks: lets every network thread run what it has queued now (on
+     * a real server it would within {@code networkPollMillis} of the 50 ms between ticks) and waits for
+     * them, at most {@code maxNanos}. True if they all finished.
+     */
+    public boolean settleNetworkThreads(long maxNanos) {
+        long deadline = System.nanoTime() + maxNanos;
+        runtime.wakeAll();
+        while (runtime.busyWorkers() > 0) {
+            if (System.nanoTime() >= deadline) {
+                return false;
+            }
             java.util.concurrent.locks.LockSupport.parkNanos(20_000);
         }
+        return true;
     }
 
     /** On the network's thread, as it stops: hand back its storage and report its energy. */

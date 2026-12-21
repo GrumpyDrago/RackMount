@@ -1,0 +1,24 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "GRG",
+    "RXR",
+    "GRG"
+  ],
+  "key": {
+    "G": {
+      "tag": "c:ingots/gold"
+    },
+    "R": {
+      "tag": "c:dusts/redstone"
+    },
+    "X": {
+      "item": "rackmount:battery_module_t1"
+    }
+  },
+  "result": {
+    "id": "rackmount:battery_module_t2",
+    "count": 1
+  }
+}

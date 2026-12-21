@@ -46,12 +46,31 @@ public final class NetworkRuntime<S> {
      */
     public NetworkRuntime(int threads, int maxCatchUpTicks, String threadName, TickHandler<S> tickHandler,
                           Consumer<Throwable> errorHandler) {
-        this(threads, maxCatchUpTicks, threadName, tickHandler, errorHandler, System::nanoTime);
+        this(threads, maxCatchUpTicks, DEFAULT_POLL_NANOS, DEFAULT_SLEEP_AFTER_NANOS, threadName, tickHandler, errorHandler,
+                System::nanoTime);
     }
 
     /** As above, timing ticks with {@code clock} (nanoseconds; tests). */
     public NetworkRuntime(int threads, int maxCatchUpTicks, String threadName, TickHandler<S> tickHandler,
                           Consumer<Throwable> errorHandler, LongSupplier clock) {
+        this(threads, maxCatchUpTicks, DEFAULT_POLL_NANOS, DEFAULT_SLEEP_AFTER_NANOS, threadName, tickHandler, errorHandler,
+                clock);
+    }
+
+    /** Poll time of the short constructors: 1 ms. */
+    public static final long DEFAULT_POLL_NANOS = 1_000_000L;
+    /** Idle time after which a thread parks until woken, for the short constructors: 1 s. */
+    public static final long DEFAULT_SLEEP_AFTER_NANOS = 1_000_000_000L;
+
+    /**
+     * @param pollNanos       ticks and commands never wake a network thread: one that ran something
+     *                        recently looks at its queue at least this often until it falls asleep (config
+     *                        {@code networkPollMillis}). Queries wake it at once (DESIGN.md §14.2).
+     *                        0 = every task wakes it.
+     * @param sleepAfterNanos a thread idle this long parks until woken; the next task wakes it
+     */
+    public NetworkRuntime(int threads, int maxCatchUpTicks, long pollNanos, long sleepAfterNanos, String threadName,
+                          TickHandler<S> tickHandler, Consumer<Throwable> errorHandler, LongSupplier clock) {
         this.clock = Objects.requireNonNull(clock, "clock");
         if (threads < 1) {
             throw new IllegalArgumentException("threads must be >= 1: " + threads);
@@ -62,7 +81,7 @@ public final class NetworkRuntime<S> {
         this.tickHandler = Objects.requireNonNull(tickHandler, "tickHandler");
         this.maxCatchUpTicks = maxCatchUpTicks;
         for (int i = 0; i < threads; i++) {
-            Worker w = new Worker(threadName + "-" + i, errorHandler);
+            Worker w = new Worker(threadName + "-" + i, errorHandler, pollNanos, sleepAfterNanos);
             workers.add(w);
             w.start();
         }
@@ -116,9 +135,12 @@ public final class NetworkRuntime<S> {
 
     // ---- main → network --------------------------------------------------------------------------
 
-    /** Queues a command for the network's thread. Ignored if the network has stopped. */
+    /**
+     * Queues a command for the network's thread. Ignored if the network has stopped. Does not wake
+     * the thread (unless it is asleep): it runs, in order, when the thread next looks at its queue.
+     */
     public void post(NetworkHost<S> host, Consumer<S> command) {
-        host.worker.submit(() -> {
+        host.worker.submitQuietly(() -> {
             if (!host.stopped) {
                 command.accept(host.state);
             }
@@ -127,12 +149,20 @@ public final class NetworkRuntime<S> {
 
     /**
      * Tells the network the game reached {@code tick}. Coalesced: however many calls arrive while the
-     * network is busy, it runs one tick task that catches up at most {@code maxCatchUpTicks}.
+     * network is busy, it runs one tick task that catches up at most {@code maxCatchUpTicks}. Does not
+     * wake the thread (unless it is asleep): it polls its queue.
      */
     public void tick(NetworkHost<S> host, long tick) {
         host.targetTick.accumulateAndGet(tick, Math::max);
         if (host.tickQueued.compareAndSet(false, true)) {
-            host.worker.submit(() -> runTicks(host));
+            host.worker.submitQuietly(() -> runTicks(host));
+        }
+    }
+
+    /** Wakes every thread that has queued work (tests that wait for the threads to catch up). */
+    public void wakeAll() {
+        for (Worker w : workers) {
+            w.wake();
         }
     }
 
@@ -196,6 +226,30 @@ public final class NetworkRuntime<S> {
     /** Asserts that the caller is this network's thread and returns its state (for helpers). */
     public S stateOnOwnerThread(NetworkHost<S> host) {
         return host.requireOwned();
+    }
+
+    /** Whether every worker is asleep: parked until woken (tests). */
+    boolean allAsleep() {
+        for (Worker w : workers) {
+            if (!w.isAsleep()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Workers with work queued or running (any thread; tests and the benchmark wait for none after
+     * {@link #wakeAll}).
+     */
+    public int busyWorkers() {
+        int n = 0;
+        for (Worker w : workers) {
+            if (!w.idle()) {
+                n++;
+            }
+        }
+        return n;
     }
 
     /** Total tasks waiting across all workers (diagnostics). */

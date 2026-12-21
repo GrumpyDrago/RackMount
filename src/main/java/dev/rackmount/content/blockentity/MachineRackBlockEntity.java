@@ -167,20 +167,26 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
         notifyManager(false);
     }
 
+    /** Main thread on the server: what its network shows now (asked, not pushed; DESIGN.md §16.6). */
     public MachineStatus status() {
-        return status;
+        return shown().map(dev.rackmount.world.NetworkManager.MachineShown::status).orElse(status);
     }
 
     /** 0..1000. */
     public int progress() {
-        return progress;
+        return shown().map(dev.rackmount.world.NetworkManager.MachineShown::progress).orElse(progress);
+    }
+
+    private java.util.Optional<dev.rackmount.world.NetworkManager.MachineShown> shown() {
+        return level instanceof net.minecraft.server.level.ServerLevel serverLevel && !isRemoved()
+                ? NetworkManager.get(serverLevel).machineShown(worldPosition) : java.util.Optional.empty();
     }
 
     public int groupId() {
         return groupId;
     }
 
-    /** Set by the network manager (display only). */
+    /** Set by the network manager when no running network runs the rack (display only). */
     public void show(MachineStatus status, int progress) {
         this.status = status;
         this.progress = progress;

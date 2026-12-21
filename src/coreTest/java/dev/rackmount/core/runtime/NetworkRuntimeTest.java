@@ -67,6 +67,7 @@ class NetworkRuntimeTest {
                 Thread.currentThread().interrupt();
             }
         });
+        runtime.wakeAll(); // commands wait for the next wake (a tick or a query): run this one now
         assertTrue(frozen.await(5, TimeUnit.SECONDS));
         return release;
     }
@@ -289,6 +290,71 @@ class NetworkRuntimeTest {
      * are over the last {@value TickStats#WINDOW} ticks; dropped ticks are counted; anyone can read
      * the published stats without asking the network thread.
      */
+    /**
+     * networkPollMillis (DESIGN.md §14.2): ticks and commands never wake a network thread that is
+     * polling; a query does, and runs after them. A thread that was idle long enough sleeps, and then
+     * the next tick wakes it.
+     */
+    @Test
+    void ticksAndCommandsDoNotWakeAPollingThread() throws Exception {
+        long never = TimeUnit.SECONDS.toNanos(30);
+        runtime = new NetworkRuntime<>(1, 20, never, never, "test-net", (st, tick) -> st.ticks.add(tick), errors::add,
+                System::nanoTime);
+        NetworkHost<State> host = runtime.start(1, new State(), 0);
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+        while (runtime.busyWorkers() > 0 && System.nanoTime() < until) {
+            Thread.sleep(1); // the thread starts and parks (polling: its first park is timed)
+        }
+        assertEquals(0, runtime.busyWorkers(), "thread did not park");
+        runtime.tick(host, 1);
+        runtime.post(host, s -> s.commands.add(1));
+        Thread.sleep(100);
+        assertEquals(0, runtime.stats(host).ticksRun(), "a tick woke the thread");
+        assertEquals(2, runtime.queuedTasks(), "the tick task and the command wait");
+        // A query wakes it at once and runs after what was queued before it.
+        assertEquals(List.of(1), await(runtime.query(host, s -> List.copyOf(s.commands))));
+        assertEquals(List.of(1L), await(runtime.query(host, s -> List.copyOf(s.ticks))));
+        assertTrue(errors.isEmpty(), errors.toString());
+    }
+
+    @Test
+    void aPollingThreadRunsTicksOnItsOwn() throws Exception {
+        runtime = new NetworkRuntime<>(1, 20, TimeUnit.MILLISECONDS.toNanos(5), TimeUnit.SECONDS.toNanos(30), "test-net",
+                (st, tick) -> st.ticks.add(tick), errors::add, System::nanoTime);
+        NetworkHost<State> host = runtime.start(1, new State(), 0);
+        for (long t = 1; t <= 20; t++) {
+            runtime.tick(host, t);
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (runtime.stats(host).ticksRun() < t && System.nanoTime() < until) {
+                Thread.sleep(1);
+            }
+            assertEquals(t, runtime.stats(host).ticksRun(), "tick " + t + " not run within the poll time");
+        }
+        assertTrue(errors.isEmpty(), errors.toString());
+    }
+
+    /** Asleep, the thread polls no more (parked until woken): only the tick itself can wake it. */
+    @Test
+    void aTickWakesASleepingThread() throws Exception {
+        runtime = new NetworkRuntime<>(1, 20, TimeUnit.MILLISECONDS.toNanos(5), TimeUnit.MILLISECONDS.toNanos(20), "test-net",
+                (st, tick) -> st.ticks.add(tick), errors::add, System::nanoTime);
+        NetworkHost<State> host = runtime.start(1, new State(), 0);
+        for (long t = 1; t <= 5; t++) {
+            long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!runtime.allAsleep() && System.nanoTime() < until) {
+                Thread.sleep(1);
+            }
+            assertTrue(runtime.allAsleep(), "thread never fell asleep");
+            runtime.tick(host, t);
+            until = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (runtime.stats(host).ticksRun() < t && System.nanoTime() < until) {
+                Thread.sleep(1);
+            }
+            assertEquals(t, runtime.stats(host).ticksRun(), "the tick did not wake the sleeping thread");
+        }
+        assertTrue(errors.isEmpty(), errors.toString());
+    }
+
     @Test
     void tickStatsArePublished() throws Exception {
         java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong();

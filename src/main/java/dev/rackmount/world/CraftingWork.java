@@ -77,6 +77,26 @@ final class CraftingWork {
     private long powerVersion = -1;
     private PatternBook<ItemKey, EncodedPattern> book = PatternBook.empty();
     private Set<String> targets = Set.of();
+    /** The network's Compute Racks, found when patterns or racks change (not every tick). */
+    private List<BlockPos> computeRacks = List.of();
+    /**
+     * The same racks with their memory, job slots and power, read in {@link #refresh}: module changes
+     * and power changes both mark the work dirty, so per tick no rack is looked up (DESIGN.md §16.6).
+     */
+    private List<Compute> computeList = List.of();
+    /** Running jobs last shown on each rack of {@link #computeList} (-1: not yet). */
+    private int[] shownLoad = new int[0];
+
+    private record Compute(BlockPos pos, ComputeRackBlockEntity rack, long memory, int parallel, boolean powered) {
+    }
+    /**
+     * Per target: the machines' idle version and power version when no idle rack was found. Until
+     * either changes, no rack of it can have become idle, so the search is skipped (DESIGN.md §16.6).
+     */
+    private final Map<String, long[]> noIdleRack = new HashMap<>();
+    /** What the per-tick job work last ran on ({@link #unchanged}). */
+    private long[] workKey = new long[0];
+    private long refreshes;
     /** Changes when the craftable items change (Terminals are sent the new list). */
     private int craftablesVersion;
     private long lastSync;
@@ -102,15 +122,25 @@ final class CraftingWork {
     private void refresh(ServerLevel level, PowerSnapshot<BlockPos> power) {
         List<Pattern<ItemKey, EncodedPattern>> patterns = new ArrayList<>();
         Set<String> found = new LinkedHashSet<>();
+        List<BlockPos> computes = new ArrayList<>();
+        List<Compute> computeInfo = new ArrayList<>();
         long order = 0;
         for (BlockPos pos : running.topology.positions(NodeKind.RACK)) {
-            if (level.getBlockEntity(pos) instanceof PatternRackBlockEntity rack && power.isPowered(pos)) {
+            var be = level.getBlockEntity(pos);
+            if (be instanceof PatternRackBlockEntity rack && power.isPowered(pos)) {
                 for (EncodedPattern p : rack.patterns()) {
                     patterns.add(pattern(p, rack.patternPriority(), order++));
                 }
+            } else if (be instanceof ComputeRackBlockEntity rack) {
+                computes.add(pos.immutable());
+                computeInfo.add(new Compute(pos.immutable(), rack, rack.memory(), rack.parallel(), power.isPowered(pos)));
             }
             found.addAll(running.machines.targetsAt(level, pos));
         }
+        computeRacks = List.copyOf(computes);
+        computeList = List.copyOf(computeInfo);
+        shownLoad = new int[computeList.size()];
+        java.util.Arrays.fill(shownLoad, -1);
         Set<ItemKey> before = book.craftable();
         book = new PatternBook<>(patterns);
         targets = Set.copyOf(found);
@@ -127,11 +157,18 @@ final class CraftingWork {
             dirty = false;
             powerVersion = power.version();
             refresh(level, power);
+            refreshes++;
         }
         CraftingJobs data = CraftingJobs.get(level.getServer());
         List<CraftingJobs.Entry> jobs = data.jobs(running.key);
-        states.keySet().removeIf(id -> jobs.stream().noneMatch(e -> e.job().id() == id));
-        assignCompute(level, power, jobs);
+        if (unchanged(jobs, power)) {
+            sync(jobs, now);
+            return;
+        }
+        if (!states.isEmpty()) {
+            states.keySet().removeIf(id -> !hasJob(jobs, id));
+        }
+        assignCompute(jobs);
         for (CraftingJobs.Entry e : jobs) {
             CraftJob<ItemKey, EncodedPattern> job = e.job();
             JobState st = state(job.id());
@@ -148,10 +185,54 @@ final class CraftingWork {
             }
             dispatch(level, power, data, job, st);
         }
+        sync(jobs, now);
+    }
+
+    private void sync(List<CraftingJobs.Entry> jobs, long now) {
         if (now - lastSync >= RackmountConfig.JOB_SYNC_TICKS.get()) {
             lastSync = now;
             running.terminals.sendJobs(views(jobs));
         }
+    }
+
+    /**
+     * True if nothing the per-tick job work depends on changed since its last run: the jobs (ids and
+     * versions), power, idle machines and the racks (DESIGN.md §16.6). Then assigning and lending
+     * would come to the same result, so they are skipped. Never while a job is being returned
+     * (that waits for time to pass). Records the new state otherwise.
+     */
+    private boolean unchanged(List<CraftingJobs.Entry> jobs, PowerSnapshot<BlockPos> power) {
+        int n = 4 + 2 * jobs.size();
+        long[] key = workKey.length == n ? workKey : new long[n];
+        boolean same = key == workKey;
+        long[] head = {power.version(), running.machines.idleVersion(), refreshes, jobs.size()};
+        for (int i = 0; i < 4; i++) {
+            same &= key[i] == head[i];
+            key[i] = head[i];
+        }
+        boolean returning = false;
+        for (int j = 0; j < jobs.size(); j++) {
+            CraftJob<ItemKey, EncodedPattern> job = jobs.get(j).job();
+            returning |= job.cancelled() || job.finished();
+            same &= key[4 + 2 * j] == job.id() && key[5 + 2 * j] == job.version();
+            key[4 + 2 * j] = job.id();
+            key[5 + 2 * j] = job.version();
+        }
+        workKey = key;
+        if (returning) {
+            workKey = new long[0]; // run again next tick too
+            return false;
+        }
+        return same;
+    }
+
+    private static boolean hasJob(List<CraftingJobs.Entry> jobs, long id) {
+        for (CraftingJobs.Entry e : jobs) {
+            if (e.job().id() == id) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private JobState state(long id) {
@@ -160,10 +241,7 @@ final class CraftingWork {
 
     /** Items a job still handles: what it holds plus what its remaining crafts make. */
     private static long size(CraftJob<ItemKey, EncodedPattern> job) {
-        long size = 0;
-        for (long v : job.contents().values()) {
-            size += v;
-        }
+        long size = job.heldCount();
         for (CraftJob.Step<ItemKey, EncodedPattern> s : job.steps()) {
             long out = 0;
             for (long v : s.pattern().outputs().values()) {
@@ -177,7 +255,7 @@ final class CraftingWork {
     /** Powered Compute Racks of the network. */
     private Map<BlockPos, ComputeRackBlockEntity> computes(ServerLevel level, PowerSnapshot<BlockPos> power) {
         Map<BlockPos, ComputeRackBlockEntity> out = new LinkedHashMap<>();
-        for (BlockPos pos : running.topology.positions(NodeKind.RACK)) {
+        for (BlockPos pos : computeRacks) {
             if (level.getBlockEntity(pos) instanceof ComputeRackBlockEntity rack && power.isPowered(pos)) {
                 out.put(pos, rack);
             }
@@ -186,10 +264,10 @@ final class CraftingWork {
     }
 
     /** Keeps each active job on a Compute Rack that can run it, or finds one; shows the load. */
-    private void assignCompute(ServerLevel level, PowerSnapshot<BlockPos> power, List<CraftingJobs.Entry> jobs) {
-        Map<BlockPos, ComputeRackBlockEntity> computes = computes(level, power);
-        Map<BlockPos, Integer> load = new HashMap<>();
-        List<CraftingJobs.Entry> waiting = new ArrayList<>();
+    private void assignCompute(List<CraftingJobs.Entry> jobs) {
+        List<Compute> computes = computeList;
+        int[] load = new int[computes.size()];
+        List<CraftingJobs.Entry> waiting = null;
         for (CraftingJobs.Entry e : jobs) {
             CraftJob<ItemKey, EncodedPattern> job = e.job();
             JobState st = state(job.id());
@@ -197,29 +275,46 @@ final class CraftingWork {
                 st.compute = null;
                 continue;
             }
-            ComputeRackBlockEntity rack = st.compute == null ? null : computes.get(st.compute);
-            if (rack != null && rack.memory() >= size(job) && load.getOrDefault(st.compute, 0) < rack.parallel()) {
-                load.merge(st.compute, 1, Integer::sum);
+            int i = st.compute == null ? -1 : indexOf(computes, st.compute);
+            Compute c = i < 0 ? null : computes.get(i);
+            if (c != null && c.powered() && c.memory() >= size(job) && load[i] < c.parallel()) {
+                load[i]++;
             } else {
                 st.compute = null;
+                if (waiting == null) {
+                    waiting = new ArrayList<>();
+                }
                 waiting.add(e);
             }
         }
-        for (CraftingJobs.Entry e : waiting) {
-            long size = size(e.job());
-            for (Map.Entry<BlockPos, ComputeRackBlockEntity> c : computes.entrySet()) {
-                if (c.getValue().memory() >= size && load.getOrDefault(c.getKey(), 0) < c.getValue().parallel()) {
-                    state(e.job().id()).compute = c.getKey();
-                    load.merge(c.getKey(), 1, Integer::sum);
-                    break;
+        if (waiting != null) {
+            for (CraftingJobs.Entry e : waiting) {
+                long size = size(e.job());
+                for (int i = 0; i < computes.size(); i++) {
+                    Compute c = computes.get(i);
+                    if (c.powered() && c.memory() >= size && load[i] < c.parallel()) {
+                        state(e.job().id()).compute = c.pos();
+                        load[i]++;
+                        break;
+                    }
                 }
             }
         }
-        for (BlockPos pos : running.topology.positions(NodeKind.RACK)) {
-            if (level.getBlockEntity(pos) instanceof ComputeRackBlockEntity rack) {
-                rack.setRunningJobs(load.getOrDefault(pos, 0));
+        for (int i = 0; i < computes.size(); i++) {
+            if (load[i] != shownLoad[i] && !computes.get(i).rack().isRemoved()) {
+                shownLoad[i] = load[i];
+                computes.get(i).rack().setRunningJobs(load[i]);
             }
         }
+    }
+
+    private static int indexOf(List<Compute> computes, BlockPos pos) {
+        for (int i = 0; i < computes.size(); i++) {
+            if (computes.get(i).pos().equals(pos)) {
+                return i;
+            }
+        }
+        return -1;
     }
 
     /** Whether some Compute Rack could take a job of {@code size} now. */
@@ -251,12 +346,20 @@ final class CraftingWork {
                 continue;
             }
             EncodedPattern p = step.pattern().data();
-            if (job.possible(i, p.inputCounts(), 1) > 0) {
+            // The step's pattern keeps the inputs and target worked out once (DESIGN.md §16.6).
+            String target = step.pattern().target();
+            if (job.possible(i, step.pattern().inputs(), 1) > 0) {
                 couldRun = true;
             }
             while (step.waiting() > 0) {
-                Optional<BlockPos> rack = running.machines.idleRack(level, p.target(), power);
+                long[] none = noIdleRack.get(target);
+                long idle = running.machines.idleVersion();
+                if (none != null && none[0] == idle && none[1] == power.version()) {
+                    break; // no rack became idle since the last search found none
+                }
+                Optional<BlockPos> rack = running.machines.idleRack(level, target, power);
                 if (rack.isEmpty()) {
+                    noIdleRack.put(target, new long[] {idle, power.version()});
                     break;
                 }
                 Optional<MachineHandler.Operation> op = running.machines.serverTypeAt(level, rack.get())

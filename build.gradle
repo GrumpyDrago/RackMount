@@ -20,6 +20,9 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 //             are NOT on its classpath, so any such import fails to compile.
 //   coreTest  JUnit tests for core. Also has no Minecraft on its classpath.
 //   main      The NeoForge mod. Sees core.
+//   benchmark Dev-only benchmark (DESIGN.md §16.3): GameTests that build Mekanism + AE2 /
+//             Refined Storage setups and a Rackmount network and time them. Part of the
+//             mod in dev runs only; never packed into the jar.
 // ---------------------------------------------------------------------------
 sourceSets {
     core
@@ -34,6 +37,16 @@ sourceSets {
             exclude('src/generated/**/.cache')
         }
     }
+    benchmark {
+        compileClasspath += sourceSets.main.output + sourceSets.core.output
+        runtimeClasspath += sourceSets.main.output + sourceSets.core.output
+    }
+}
+
+configurations {
+    benchmarkImplementation.extendsFrom implementation
+    benchmarkCompileOnly.extendsFrom compileOnly
+    benchmarkRuntimeOnly.extendsFrom runtimeOnly
 }
 
 repositories {
@@ -88,6 +101,13 @@ dependencies {
         runtimeOnly "maven.modrinth:jade:${jade_version}"
     }
 
+    // The benchmark builds real Mekanism, AE2 and Refined Storage setups: full mods, benchmark only.
+    benchmarkImplementation "mekanism:Mekanism:${mekanism_version}"
+    benchmarkImplementation "maven.modrinth:ae2:${ae2_version}"
+    benchmarkRuntimeOnly "maven.modrinth:guideme:${guideme_version}"
+    benchmarkImplementation "maven.modrinth:refined-storage:${refinedstorage_version}"
+    benchmarkCompileOnly 'org.apiguardian:apiguardian-api:1.1.2' // annotations on Refined Storage's API
+
     coreTestImplementation platform("org.junit:junit-bom:${junit_version}")
     coreTestImplementation 'org.junit.jupiter:junit-jupiter'
     coreTestRuntimeOnly 'org.junit.platform:junit-platform-launcher'
@@ -95,6 +115,7 @@ dependencies {
 
 neoForge {
     version = project.neo_version
+    addModdingDependenciesTo(sourceSets.benchmark)
 
     parchment {
         mappingsVersion = project.parchment_mappings_version
@@ -116,7 +137,35 @@ neoForge {
             type = 'gameTestServer'
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
             // The GameTest server does not wait between ticks: keep the network threads in step.
+            systemProperty 'rackmount.gametest', 'true'
             systemProperty 'rackmount.gametest.pace', 'true'
+        }
+        // The benchmark (DESIGN.md §16.3): runs only the benchmark GameTest, then exits.
+        benchmarkServer {
+            type = 'gameTestServer'
+            sourceSet = sourceSets.benchmark
+            gameDirectory = file('run-benchmark')
+            systemProperty 'neoforge.enabledGameTestNamespaces', 'rackmount_benchmark'
+            // No GameTest pacing (rackmount.gametest.pace): the benchmark waits for the network threads in its own gap between ticks.
+            systemProperty 'rackmount.gametest', 'true'
+            // -Pprofile records a Java Flight Recording (run-benchmark/benchmark.jfr); -Ponly=rackmount|ae2|refinedstorage
+            // runs one setup (no verdict); -PmeasureTicks=N times N ticks instead of 6,000; -PgapMicros=N idles N µs between ticks (1,000);
+            // -Prounds=N runs N rounds (3).
+            if (project.hasProperty('profile')) {
+                jvmArgument '-XX:StartFlightRecording=filename=benchmark.jfr,settings=profile'
+            }
+            if (project.hasProperty('measureTicks')) {
+                systemProperty 'rackmount.benchmark.measureTicks', project.property('measureTicks')
+            }
+            if (project.hasProperty('only')) {
+                systemProperty 'rackmount.benchmark.only', project.property('only')
+            }
+            if (project.hasProperty('rounds')) {
+                systemProperty 'rackmount.benchmark.rounds', project.property('rounds')
+            }
+            if (project.hasProperty('gapMicros')) {
+                systemProperty 'rackmount.benchmark.gapMicros', project.property('gapMicros')
+            }
         }
         data {
             data()
@@ -134,6 +183,7 @@ neoForge {
         "${mod_id}" {
             sourceSet(sourceSets.main)
             sourceSet(sourceSets.core)
+            sourceSet(sourceSets.benchmark) // classes load only when the benchmark runs
         }
     }
 }

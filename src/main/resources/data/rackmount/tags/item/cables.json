@@ -1,0 +1,22 @@
+{
+  "replace": false,
+  "values": [
+    "rackmount:cable",
+    "rackmount:white_cable",
+    "rackmount:orange_cable",
+    "rackmount:magenta_cable",
+    "rackmount:light_blue_cable",
+    "rackmount:yellow_cable",
+    "rackmount:lime_cable",
+    "rackmount:pink_cable",
+    "rackmount:gray_cable",
+    "rackmount:light_gray_cable",
+    "rackmount:cyan_cable",
+    "rackmount:purple_cable",
+    "rackmount:blue_cable",
+    "rackmount:brown_cable",
+    "rackmount:green_cable",
+    "rackmount:red_cable",
+    "rackmount:black_cable"
+  ]
+}

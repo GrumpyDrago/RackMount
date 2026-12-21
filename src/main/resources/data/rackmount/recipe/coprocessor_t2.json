@@ -1,0 +1,24 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "RDR",
+    "DXD",
+    "RDR"
+  ],
+  "key": {
+    "R": {
+      "tag": "c:dusts/redstone"
+    },
+    "D": {
+      "tag": "c:gems/diamond"
+    },
+    "X": {
+      "item": "rackmount:coprocessor_t1"
+    }
+  },
+  "result": {
+    "id": "rackmount:coprocessor_t2",
+    "count": 1
+  }
+}

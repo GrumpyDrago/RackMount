@@ -1,0 +1,21 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "CCC",
+    "CXC",
+    "CCC"
+  ],
+  "key": {
+    "C": {
+      "tag": "rackmount:cables"
+    },
+    "X": {
+      "tag": "c:dyes/light_gray"
+    }
+  },
+  "result": {
+    "id": "rackmount:light_gray_cable",
+    "count": 8
+  }
+}

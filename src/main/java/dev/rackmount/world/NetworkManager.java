@@ -5,6 +5,7 @@ import dev.rackmount.content.block.ControllerBlock;
 import dev.rackmount.content.block.ControllerStatus;
 import dev.rackmount.content.block.NetworkBlock;
 import dev.rackmount.content.block.RackStatus;
+import dev.rackmount.content.blockentity.MachineStatus;
 import dev.rackmount.content.blockentity.RackBlockEntity;
 import dev.rackmount.content.blockentity.UpsRackBlockEntity;
 import dev.rackmount.core.network.NetworkIndex;
@@ -766,6 +767,17 @@ public final class NetworkManager {
         requireMainThread(level);
         Running r = running.get(controller);
         return r == null ? Optional.empty() : Optional.of(r.link.snapshot());
+    }
+
+    /** What a Machine Rack shows: status and progress in thousandths. */
+    public record MachineShown(MachineStatus status, int progress) {
+    }
+
+    /** What the Machine Rack at {@code pos} shows now, if a running network runs it (main thread). */
+    public Optional<MachineShown> machineShown(BlockPos pos) {
+        requireMainThread(level);
+        Running r = runningAt(pos);
+        return r == null ? Optional.empty() : Optional.ofNullable(r.machines.shown(pos));
     }
 
     private Running runningAt(BlockPos pos) {

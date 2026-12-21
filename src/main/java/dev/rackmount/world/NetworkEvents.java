@@ -36,8 +36,8 @@ public final class NetworkEvents {
         gameBus.addListener((net.neoforged.neoforge.event.AddReloadListenerEvent e) ->
                 e.addListener(new dev.rackmount.data.ServerTypes.Loader()));
         gameBus.addListener(NetworkEvents::onDatapackSync);
-        if (PACE_TESTS) {
-            dev.rackmount.gametest.MockPlayers.register(gameBus); // GameTest server only
+        if (GAMETEST_SERVER) {
+            dev.rackmount.gametest.MockPlayers.register(gameBus);
         }
         // Last, and only if no one cancelled it: the block really stays (DESIGN.md §10, BUILD).
         gameBus.addListener(net.neoforged.bus.api.EventPriority.LOWEST, false,
@@ -101,6 +101,8 @@ public final class NetworkEvents {
 
     /** Set only in the gameTestServer run (build.gradle); see {@link RuntimeService#paceForTests}. */
     private static final boolean PACE_TESTS = Boolean.getBoolean("rackmount.gametest.pace");
+    /** Set only in the GameTest server runs, the benchmark's included (build.gradle). */
+    private static final boolean GAMETEST_SERVER = Boolean.getBoolean("rackmount.gametest");
 
     private static void onPlace(net.neoforged.neoforge.event.level.BlockEvent.EntityPlaceEvent event) {
         if (!(event.getLevel() instanceof ServerLevel level) || event.getEntity() == null) {

@@ -72,6 +72,10 @@ public final class CraftJob<K, D> {
     private final Map<K, Long> buffer = new LinkedHashMap<>();
     private final Map<Long, Claim<K>> claims = new LinkedHashMap<>();
     private long totalCrafts;
+    /** Items held, buffer and claims together, kept up to date by every change ({@link #heldCount()}). */
+    private long held;
+    /** Changes with every change to the job ({@link #version()}). */
+    private long version;
     private long nextClaim = 1;
     private boolean cancelled;
 
@@ -91,6 +95,9 @@ public final class CraftJob<K, D> {
             steps.add(new Step<>(patterns.get(i), Math.max(0, remaining.get(i))));
         }
         buffer.forEach((k, v) -> add(this.buffer, k, v));
+        for (long v : this.buffer.values()) {
+            held = Math.addExact(held, v);
+        }
         this.totalCrafts = totalCrafts;
         this.cancelled = cancelled;
     }
@@ -155,6 +162,22 @@ public final class CraftJob<K, D> {
         return Collections.unmodifiableMap(buffer);
     }
 
+    /**
+     * How many items the job holds, buffer and batches together: the sum of {@link #contents()},
+     * kept as a count (the main thread checks job sizes every tick).
+     */
+    public long heldCount() {
+        return held;
+    }
+
+    /**
+     * Changes whenever the job changes (batches, finishes, releases, cancel, buffer). The main thread
+     * skips its per-tick work for jobs that did not change (DESIGN.md §16.6). Not saved.
+     */
+    public long version() {
+        return version;
+    }
+
     /** Everything the job holds: its buffer and what its batches hold (what a save keeps). */
     public Map<K, Long> contents() {
         Map<K, Long> all = new LinkedHashMap<>(buffer);
@@ -201,6 +224,7 @@ public final class CraftJob<K, D> {
             }
         });
         steps.get(step).inFlight += ops;
+        version++;
         long claimId = nextClaim++;
         claims.put(claimId, new Claim<>(step, per, held, ops));
         return claimId;
@@ -223,12 +247,19 @@ public final class CraftJob<K, D> {
             return 0;
         }
         long n = Math.min(ops, c.opsLeft);
-        c.perCraft.forEach((k, v) -> remove(c.held, k, Math.multiplyExact(v, n)));
-        outputsPerCraft.forEach((k, v) -> {
-            if (v > 0) {
-                add(buffer, k, Math.multiplyExact(v, n));
+        version++;
+        for (Map.Entry<K, Long> e : c.perCraft.entrySet()) {
+            long used = Math.multiplyExact(e.getValue(), n);
+            remove(c.held, e.getKey(), used);
+            held -= used;
+        }
+        for (Map.Entry<K, Long> e : outputsPerCraft.entrySet()) {
+            if (e.getValue() > 0) {
+                long made = Math.multiplyExact(e.getValue(), n);
+                add(buffer, e.getKey(), made);
+                held = Math.addExact(held, made);
             }
-        });
+        }
         Step<K, D> s = steps.get(c.step);
         s.remaining -= n;
         s.inFlight -= n;
@@ -247,6 +278,7 @@ public final class CraftJob<K, D> {
         }
         c.held.forEach((k, v) -> add(buffer, k, v));
         steps.get(c.step).inFlight -= c.opsLeft;
+        version++;
     }
 
     /** Ids of the running batches. */
@@ -257,6 +289,7 @@ public final class CraftJob<K, D> {
     /** No more crafts start; running batches are released. Everything ends up in the buffer. */
     public void cancel() {
         cancelled = true;
+        version++;
         for (long claimId : claimIds()) {
             release(claimId);
         }
@@ -265,7 +298,11 @@ public final class CraftJob<K, D> {
     /** Takes everything out of the buffer (to return it to storage). Batches must be released first. */
     public Map<K, Long> takeBuffer() {
         Map<K, Long> out = new LinkedHashMap<>(buffer);
+        for (long v : buffer.values()) {
+            held -= v;
+        }
         buffer.clear();
+        version++;
         return out;
     }
 
@@ -273,6 +310,8 @@ public final class CraftJob<K, D> {
     public void putBack(K key, long amount) {
         if (amount > 0) {
             add(buffer, key, amount);
+            held = Math.addExact(held, amount);
+            version++;
         }
     }
 

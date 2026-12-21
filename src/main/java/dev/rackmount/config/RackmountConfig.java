@@ -14,6 +14,8 @@ public final class RackmountConfig {
 
     public static final ModConfigSpec.IntValue NETWORK_THREADS;
     public static final ModConfigSpec.IntValue MAX_CATCH_UP_TICKS;
+    public static final ModConfigSpec.IntValue NETWORK_POLL_MILLIS;
+    public static final ModConfigSpec.IntValue NETWORK_SLEEP_AFTER_MILLIS;
     public static final ModConfigSpec.IntValue EFFECT_BUDGET_MICROS;
     public static final ModConfigSpec.IntValue SAVE_TIMEOUT_MILLIS;
     public static final ModConfigSpec.IntValue SHUTDOWN_TIMEOUT_MILLIS;
@@ -118,6 +120,13 @@ public final class RackmountConfig {
         MAX_CATCH_UP_TICKS = b
                 .comment("Most missed ticks a lagging network runs at once; the rest are dropped.")
                 .defineInRange("maxCatchUpTicks", 20, 1, 1_200);
+        NETWORK_POLL_MILLIS = b
+                .comment("A busy network thread looks for new ticks and commands this often, in milliseconds, so the",
+                        "main thread never has to wake it (a system call). Queries still wake it at once.")
+                .defineInRange("networkPollMillis", 5, 1, 20);
+        NETWORK_SLEEP_AFTER_MILLIS = b
+                .comment("A network thread idle this long stops polling until the main thread wakes it.")
+                .defineInRange("networkSleepAfterMillis", 2_000, 50, 60_000);
         EFFECT_BUDGET_MICROS = b
                 .comment("Main-thread time per tick for applying network results to the world, in microseconds.")
                 .defineInRange("effectBudgetMicros", 2_000, 100, 50_000);

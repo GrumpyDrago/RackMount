@@ -70,6 +70,8 @@ final class MachineWork {
         boolean tankBusy;
         /** Chemicals the network had none of, with the game time to ask again. */
         final Map<ChemicalKey, Long> missing = new HashMap<>();
+        /** The rack's block entity, kept until it is removed (saves a world lookup per use; DESIGN.md §16.6). */
+        MachineRackBlockEntity be;
     }
 
     private final NetworkManager.Running running;
@@ -85,6 +87,11 @@ final class MachineWork {
     private int typesVersion = -1;
     private int groupsVersion = -1;
     private long lastStatus;
+    /**
+     * Changes whenever a rack may have become idle (every {@link #resolve}, a rack leaving): the
+     * autocrafting looks for idle racks again only then (DESIGN.md §16.6).
+     */
+    private long idleVersion;
 
     MachineWork(NetworkManager.Running running, MachineLink<BlockPos> link) {
         this.running = running;
@@ -136,7 +143,6 @@ final class MachineWork {
         }
         if (now - lastStatus >= RackmountConfig.MACHINE_STATUS_TICKS.get()) {
             lastStatus = now;
-            showStatus(level);
             racks.forEach((pos, e) -> {
                 if (e.missing.values().removeIf(retry -> retry <= now)) {
                     dirty.add(pos); // ask the network for the chemical again
@@ -167,6 +173,7 @@ final class MachineWork {
                 }
                 roundRobin.forget(pos);
                 it.remove();
+                idleVersion++;
             }
         }
     }
@@ -196,8 +203,20 @@ final class MachineWork {
         badGroups = bad;
     }
 
-    private static Optional<MachineRackBlockEntity> rack(ServerLevel level, BlockPos pos) {
+    private static Optional<MachineRackBlockEntity> lookup(ServerLevel level, BlockPos pos) {
         return level.getBlockEntity(pos) instanceof MachineRackBlockEntity r ? Optional.of(r) : Optional.empty();
+    }
+
+    private Optional<MachineRackBlockEntity> rack(ServerLevel level, BlockPos pos) {
+        Entry e = racks.get(pos);
+        if (e != null && e.be != null && !e.be.isRemoved() && e.be.getLevel() == level) {
+            return Optional.of(e.be);
+        }
+        Optional<MachineRackBlockEntity> found = lookup(level, pos);
+        if (e != null) {
+            e.be = found.orElse(null);
+        }
+        return found;
     }
 
     private Optional<MachineGroup<BlockPos, ItemKey>> group(BlockPos pos) {
@@ -207,6 +226,7 @@ final class MachineWork {
     // ---- recipes and what a rack can do ----------------------------------------------------------
 
     private void resolve(ServerLevel level, RuntimeService service, BlockPos pos) {
+        idleVersion++;
         Entry e = racks.get(pos);
         Optional<MachineRackBlockEntity> found = rack(level, pos);
         if (e == null || found.isEmpty()) {
@@ -335,6 +355,11 @@ final class MachineWork {
      * A powered Machine Rack that offers {@code target} and is idle: not lent, its own slots make no
      * recipe, and its group (if any) is valid.
      */
+    /** See {@link #idleVersion}: unchanged means no rack became idle since. */
+    long idleVersion() {
+        return idleVersion;
+    }
+
     Optional<BlockPos> idleRack(ServerLevel level, String target, dev.rackmount.core.power.PowerSnapshot<BlockPos> power) {
         for (Map.Entry<BlockPos, Entry> me : racks.entrySet()) {
             Entry e = me.getValue();
@@ -470,7 +495,7 @@ final class MachineWork {
         if (need == null) {
             return ops;
         }
-        Optional<MachineRackBlockEntity> rack = rack(level, pos);
+        Optional<MachineRackBlockEntity> rack = lookup(level, pos);
         if (rack.isEmpty()) {
             return 0;
         }
@@ -796,26 +821,28 @@ final class MachineWork {
 
     // ---- what the racks show ----------------------------------------------------------------------
 
-    private void showStatus(ServerLevel level) {
-        Map<BlockPos, Machines.View> views = link.views();
-        racks.forEach((pos, e) -> rack(level, pos).ifPresent(r -> {
-            Machines.View v = views.get(pos);
-            MachineStatus status;
-            int progress = 0;
-            if (v == null) {
-                status = e.reason == MachineStatus.IDLE ? MachineStatus.IDLE : e.reason;
-            } else {
-                progress = (int) Math.round(v.progress() * 1000);
-                status = switch (v.status()) {
-                    case RUNNING -> e.lend != null ? MachineStatus.CRAFTING : MachineStatus.RUNNING;
-                    case SLEEPING -> MachineStatus.SLEEPING;
-                    case WAKING -> MachineStatus.WAKING;
-                    case NO_POWER -> MachineStatus.NO_POWER;
-                    case IDLE -> e.reason;
-                };
-            }
-            r.show(status, progress);
-        }));
+    /**
+     * What the rack at {@code pos} shows now, or null if this network does not run it. Worked out when
+     * asked (rack screen, Jade) from the network's latest published views, instead of pushed to
+     * every rack every few ticks (DESIGN.md §16.6).
+     */
+    NetworkManager.MachineShown shown(BlockPos pos) {
+        Entry e = racks.get(pos);
+        if (e == null) {
+            return null;
+        }
+        Machines.View v = link.views().get(pos);
+        if (v == null) {
+            return new NetworkManager.MachineShown(e.reason, 0);
+        }
+        MachineStatus status = switch (v.status()) {
+            case RUNNING -> e.lend != null ? MachineStatus.CRAFTING : MachineStatus.RUNNING;
+            case SLEEPING -> MachineStatus.SLEEPING;
+            case WAKING -> MachineStatus.WAKING;
+            case NO_POWER -> MachineStatus.NO_POWER;
+            case IDLE -> e.reason;
+        };
+        return new NetworkManager.MachineShown(status, (int) Math.round(v.progress() * 1000));
     }
 
     /** The network stopped or the racks left it. */
@@ -829,6 +856,6 @@ final class MachineWork {
 
     /** Types of the members, for checking a group (null: no or unknown server). */
     static ResourceLocation typeAt(ServerLevel level, BlockPos pos) {
-        return rack(level, pos).flatMap(MachineRackBlockEntity::typeId).orElse(null);
+        return lookup(level, pos).flatMap(MachineRackBlockEntity::typeId).orElse(null);
     }
 }

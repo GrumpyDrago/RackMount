@@ -83,11 +83,11 @@ A digital storage, processing and autocrafting mod built around **server racks**
 
 | Item | Notes |
 |---|---|
-| Machine Server | **One item** with a `server_type` data component (§7). Not one item per machine. Named after its machine ("Furnace Server"); tooltip shows tier and energy. Phase 6: one per loaded type in the creative tab; crafting recipes come with progression (§13). Stacks to 1. |
+| Machine Server | **One item** with a `server_type` data component (§7). Not one item per machine. Named after its machine ("Furnace Server"); tooltip shows tier and energy. Crafted from the real machine (§13); the creative tab has one per loaded type. Stacks to 1. |
 | Item Storage Server T1–T4 | Contents stored in world save data, referenced by ID (§8.2). The ID is assigned when the server first goes into a Storage Rack. Tooltip: tier, capacity, type limit and a short ID; never the contents. Stacks to 1. |
 | Fluid Storage Server T1–T4 | Same, in mB. The ID records its kind: a fluid ID never mounts as items and vice versa. |
 | Chemical Storage Server T1–T4 | Same, in mB, for Mekanism chemicals (Phase 10). Always registered; hidden from the creative tab and marked "Needs Mekanism" without it. Storage itself works without Mekanism (keys are chemical ids), but nothing can make or use chemicals then. |
-| Blank Pattern / Encoded Pattern | Crafting or processing pattern (§9.1), stored on the item as a data component (the recipe, not contents). Tooltip: kind, machine, inputs, outputs. Blank stacks to 64, encoded to 1. Creative tab for now. |
+| Blank Pattern / Encoded Pattern | Crafting or processing pattern (§9.1), stored on the item as a data component (the recipe, not contents). Tooltip: kind, machine, inputs, outputs. Blank stacks to 64, encoded to 1. Blank Patterns are crafted (§13); Encoded Patterns come only from the Pattern Terminal. |
 | Memory Module T1–T3 | Compute Rack: memory per job (items a job holds plus what its remaining crafts make). The rack's memory is the sum of its modules. Stacks to 16. |
 | Co-processor T1–T3 | Compute Rack: number of parallel jobs (sum of its modules). Stacks to 16. |
 | Battery Module T1–T3 | UPS Rack capacity. Holds no energy itself (§6.2). |
@@ -211,7 +211,7 @@ Handlers that depend on another mod live in `compat.<modid>` and are only class-
 - **Applying:** finished operations go back to the main thread (lock-free queue), which applies each one on copies of every slot involved: take all inputs, place all outputs, write back only if the whole operation fits. Items never leave the slots in between, so an operation happens fully or not at all (rule 5). A finished operation whose recipe has changed meanwhile is dropped: only progress is lost, never items.
 - Progress is not saved; an unloaded or restarted network starts its current operations again.
 - Random byproducts roll with the level's RNG when an operation is applied (tests check bounds, not exact counts).
-- **Falling behind:** the main thread sends one tick command per server tick. If a network thread is behind, it processes missed ticks up to `maxCatchUpTicks` (config, default 20) in one pass and drops the rest (logged at debug, counted in the profiler). This keeps throughput roughly correct without a backlog spiral.
+- **Falling behind:** the main thread queues one tick command per server tick (coalesced while one is waiting; it never wakes the thread, §14.2). If a network thread is behind, it processes missed ticks up to `maxCatchUpTicks` (config, default 20) in one pass and drops the rest (logged at debug, counted in the profiler). This keeps throughput roughly correct without a backlog spiral.
 
 ### 7.5 Groups
 Configured in the Controller screen (later also any Terminal with Configure permission): name, color, mode, members, edges and edge filters; or with the Network Tool's Link mode. Linking two ungrouped racks makes a Parallel group if they have the same type, otherwise a Chain with that edge; linking from a Parallel member adds the target to the group; from a Chain member adds an edge. Groups are saved per network (keyed by its Controller) and removed with the Controller; a broken rack leaves its group. An invalid group (e.g. a member's server changed to another type in a Parallel group) stops all its members with "Group invalid" until fixed.
@@ -327,7 +327,7 @@ Storage Racks have a **storage priority** (−99..99, default 0, set in the rack
 | Sleep after / idle fraction / wake | 600 ticks / 10% / 40 ticks |
 | Machine Rack ports | 1 |
 | Max operations per batch (`maxOps`) | 64 |
-| Machine status refresh | every 5 ticks |
+| Machine status refresh | every 5 ticks (the network publishes progress; a rack's status is worked out when a screen or Jade asks) |
 | Item Storage T1–T4 capacity | 16,000 / 64,000 / 256,000 / 1,000,000 items, 63 types |
 | Item Storage T1–T4 idle | 2 / 4 / 8 / 16 FE/t |
 | Fluid Storage T1–T4 | 64 / 256 / 1,024 / 4,096 buckets, 63 types |
@@ -361,6 +361,7 @@ Storage Racks have a **storage priority** (−99..99, default 0, set in the rack
 | Power restart delay | 20 ticks |
 | Load Bank Rack (creative) | 100 FE/t, 1 port |
 | Network threads | 2 |
+| Network thread poll / sleep after idle | 5 ms / 2,000 ms |
 | Effect drain budget per tick | 2 ms |
 | Save snapshot timeout | 500 ms (total, all networks) |
 | Shutdown timeout | 5,000 ms |
@@ -399,6 +400,22 @@ Pack makers also get: server-type allow/deny list, global energy multiplier, glo
 
 Controller should cost more than a few real machines, so players build real machines first.
 
+**Recipes (Phase 12).** Vanilla materials only, through common `c:` tags, so everything is craftable without other mods (`tools/gen_assets.py` writes them to `data/rackmount/recipe/`). Each tier adds a harder material: T1 iron, copper, redstone; T2 gold, quartz; T3 diamond, amethyst; T4 netherite, ender eyes.
+
+| Item | Recipe |
+|---|---|
+| Controller | 4 iron, 2 gold, 2 redstone blocks, 1 diamond |
+| Cable ×8 | 6 copper, 3 redstone; 8 cables of any color + a dye recolor them, + a water bucket washes the color out |
+| Racks | the rack's part in a frame with a cable on top. T1: 6 iron, redstone (Machine: piston, Storage: chest); T2: 4 iron, 2 gold, redstone (Switch: comparator, UPS: redstone block, Interface: hopper, Security: observer); T3: 4 iron, 2 diamonds, redstone (Pattern: bookshelf, Compute: crafter); T4: 4 diamonds, 2 iron, 1 netherite (Access Point: ender eye) |
+| Terminal / Pattern Terminal / Wireless Terminal | 5 iron, glass pane, 2 redstone, cable / Terminal + crafting table + diamond / Terminal + ender eye + diamond + 6 iron |
+| Machine Server | the real machine (`machine_item`) in a shell of its type's tier: T1 iron, T2 gold, T3 diamonds, plus redstone and a cable. One recipe per built-in type, made from its JSON; Mekanism ones exist only with Mekanism (`neoforge:mod_loaded`) |
+| Storage Servers T1–T4 | a chest (item), bucket (fluid) or Basic Chemical Tank (chemical, Mekanism only) in a shell of the tier's materials. Never made from a lower tier: a server's contents live under its UUID (rule 6), so an upgrade recipe would lose them. A crafted server has no UUID until first mounted |
+| Battery, Memory, Co-processor T1–T3 | T1 from base materials, each higher tier from the one below (they hold no data) |
+| Network Tool, Access Card, Blank Pattern ×2 | iron + redstone; paper + gold + redstone; glass panes, redstone, quartz, iron |
+| Load Bank Rack, Encoded Pattern | no recipe (creative only; encoded in the Pattern Terminal) |
+
+**Numbers review (Phase 12): defaults kept.** Mekanism types follow §6.1 exactly (Enrichment 50 J/t → 25 FE/t, Purification 200 → 100, Injection 400 → 200). A Furnace Server costs 20 FE/t × 200 ticks = 4,000 FE an item, about twice a coal-fed furnace: the price of not placing the machine. Item Storage T1 (16k items from iron, redstone and a chest) is in line with AE2's 1k cell (~8k items) given its rack and idle draw; T4 (1M) stays below AE2's 256k cell. Battery T1 (1M FE) sits between Mekanism's energy tablet and basic cube.
+
 ---
 
 ## 14. Architecture
@@ -432,6 +449,7 @@ rackmount/
 ### 14.2 Threading model
 - A fixed pool of `networkThreads` workers (config, default 2). Each network is **pinned to one worker**; that worker is the **only writer** of the network's state.
 - **Main → network:** `NetworkCommand` via MPSC queue (topology updated, rack added/removed, interface inserted items, player request, tick N).
+- **Waking (Phase 12):** waking a parked thread is a system call that can also take the caller's core (measured: most of Rackmount's main-thread time before Phase 12). So ticks and commands never wake a network thread: one that ran something in the last `networkSleepAfterMillis` (default 2,000) parks for at most `networkPollMillis` (default 5) and then looks at its queue itself, well inside a 50 ms tick. Only a thread idle for longer parks until woken, and then the next tick or command wakes it. Queries (answers someone waits for) and stops always wake it at once; they still run after everything queued before them. No wake-up can be lost (core `WorkerTest`).
 - **Network → main:** `WorldEffect` via queue (push items to an external inventory, send terminal sync, update block state visuals). Main thread drains effects each server tick within a **time budget** (default 2 ms); leftovers carry over.
 - The main thread **never waits** on a network thread during normal ticks.
 - **Power link:** Controller energy goes in through an atomic inbox that each network tick empties first, and the network publishes an immutable power snapshot (pool, what runs) that the main thread reads to accept energy and to show rack status. Neither side locks.
@@ -483,12 +501,28 @@ Each phase ends with its acceptance criteria passing. Don't start the next phase
 
 ### 16.2 Game tests (NeoForge GameTest)
 - One structure per acceptance criterion in §15.
-- The GameTest server does not wait between ticks, so the main thread would run far ahead of the network threads and they would drop catch-up ticks (§7.4), making rates measured in game ticks flaky. The `gameTestServer` run sets `rackmount.gametest.pace`: after each tick's (measured) work the main thread waits up to 20 ms for the network threads' queues to empty, as a normal 50 ms tick would. Never set outside tests.
+- The GameTest server does not wait between ticks, so the main thread would run far ahead of the network threads and they would drop catch-up ticks (§7.4), making rates measured in game ticks flaky. The `gameTestServer` run sets `rackmount.gametest.pace`: after each tick's (measured) work the main thread wakes the network threads and waits up to 20 ms for their queues to empty, as a normal 50 ms tick would. The benchmark (§16.3) does the same in its own gap between ticks. Both also set `rackmount.gametest`, which lets mock players receive other mods' packets. Never set outside tests.
 
-### 16.3 Benchmark (spark)
+### 16.3 Benchmark
 - Scenario A: 32 Mekanism machines + AE2 (or Refined Storage) with buses, processing ore continuously.
 - Scenario B: equivalent Rackmount network.
 - **Target:** Rackmount main-thread time ≤ 25% of Scenario A for the same throughput.
+
+**Harness (Phase 12).** `gradlew runBenchmarkServer` (source set `benchmark`, never in the jar; AE2 19.2.20, Refined Storage 2.0.9 and Mekanism are dev-only dependencies of that run) runs one GameTest and writes `run-benchmark/benchmark-results.md`.
+- The setups: 32 Enrichment Chambers fed iron ore (1 ore → 2 dust, 200 ticks) with an AE2 export bus on each and an import bus on its output (infinite channels, a drive with a 64k cell, creative energy); the same with Refined Storage exporters and importers; and 32 Rackmount Machine Racks with Enrichment Servers run by one crafting job (Controller, Switch, Compute, Storage, Pattern Racks, a Terminal). A creative Mekanism energy cube powers each. Ideal output 0.32 dust/tick.
+- Method: vanilla background work off (random ticks, spawning, weather, day cycle, spawn chunks); 3,000 ticks of JIT warm-up; then rounds of all setups in the same place. Per setup: the empty area timed 1,200 ticks, build, ready, warm-up (12,000 ticks the first round so the setup's code is compiled, 600 after), 6,000 ticks timed, clear, settle, the empty area timed again. A tick is timed from `ServerTickEvent.Pre` (first) to `Post` (last). Between ticks every setup gets the same idle gap (1 ms), in which network threads run what they have queued: a real server sleeps until the next tick, the GameTest server does not, so otherwise a setup with work on other threads would wait for it inside its ticks and the others would run with hot caches back to back. Cost = trimmed mean (slowest 1% out) minus the mean of the two empty timings; the verdict compares the median over the rounds per item made, requiring at least 85% of the comparison's throughput.
+- Options: `-Ponly=ae2|refinedstorage|rackmount`, `-Prounds=N` (3), `-PmeasureTicks=N`, `-PgapMicros=N`, `-Pprofile` (Java Flight Recording).
+- Not run in CI: timing on shared runners is too noisy to pass or fail on.
+
+**Result (2026-12-20, 24-core Windows Server, 5 rounds):** all three made 320 dust per 1,000 ticks (the ideal).
+
+| Setup | Main-thread cost µs/tick, median [range] | µs per dust |
+|---|---|---|
+| Mekanism + AE2 | 33.9 [26.4 .. 35.2] | 106.0 |
+| Mekanism + Refined Storage | 54.4 [44.2 .. 55.0] | 170.0 |
+| Rackmount | 5.9 [4.0 .. 8.7] | 18.3 |
+
+Rackmount: **17.3%** of AE2's main-thread time per item, **10.8%** of Refined Storage's: target met. Its network thread spent about 20 µs a tick (off the main thread), with 0 ticks dropped.
 
 ### 16.4 Dupe checklist (run every release)
 Break rack mid-operation · break storage rack mid-extract · power loss mid-craft · server crash (kill process) mid-job · chunk unload mid-export · creative-copied storage server · two players extracting the last item simultaneously · cancel job during final step.
@@ -507,6 +541,14 @@ Break rack mid-operation · break storage rack mid-extract · power loss mid-cra
 | `profiler` | Opens the profiler screen. |
 
 **Profiler.** Each network's thread times every tick it runs and publishes, after each pass, an immutable `TickStats` (ticks run, ticks dropped by catch-up, last tick, mean and peak over the last 100 ticks); anyone reads it without a query. The main thread times its own work per network the same way. The screen (client) lists every network: id, Controller, size, ports, cost, main ms and network ms (mean / peak), dropped ticks; plus Rackmount's total main-thread time, network threads and queued tasks. The server sends it every `admin.profilerRefreshTicks` (20) while it is open; columns sort on click; clicking a network fills in its info command. Networks dropping ticks or without power show red.
+
+### 16.6 Main-thread performance notes (Phase 12)
+What the benchmark found, and the rules that came from it:
+- **Do not wake threads from the main thread per tick** (§14.2): `unpark` was 4.7 µs a tick of Rackmount's then 12 µs.
+- **Per-tick work skips what did not change.** Crafting assigns Compute Racks and lends machines only when a job (its `CraftJob.version`), power, the idle machines (`MachineWork.idleVersion`) or the racks changed; a target with no idle rack is not searched again until a rack becomes idle or power changes. Compute Rack memory and job slots are read when the racks change (module changes mark crafting dirty), not every tick.
+- **Keep world lookups and copies out of per-tick paths:** Machine Racks' block entities are kept (until removed); a job's size is a running count, not a copy of its contents; a pattern's inputs and target are worked out once.
+- **Pull, do not push, what only players look at:** a Machine Rack's status is worked out when its screen or Jade asks, from the network's latest published progress.
+- What remains is real work: applying finished operations, recipe lookups when a rack's slots change, and draining effects.
 
 ---
 
@@ -596,6 +638,10 @@ Read docs/DESIGN.md before making changes. It is the source of truth.
 | 2026-12-20 | Phase 10: build against Mekanism 10.7.19's API (`compileOnly`); dev runs and GameTests load Mekanism unless `-PwithoutMekanism`, and CI runs the GameTests with and without it. Packet protocol version 5 (chemical lists in Terminal contents). The Terminal shows icon tabs when Mekanism is present (four tabs do not fit as words). |
 | 2026-12-20 | Phase 11: JEI and EMI both supported (pattern transfer, ghost drags, grid lookup), sharing viewer-free client code; Jade only (WTHIT dropped). A viewer recipe picks its server type by recipe type, else by catalyst / workstation item = `machine_item`. |
 | 2026-12-20 | Phase 11: admin commands name networks by runtime id; `/rackmount profiler` opens a live client screen fed by the server while open. Network threads publish immutable tick statistics after each pass (no query needed). Packet protocol version 6. |
+| 2026-12-20 | Phase 12: the benchmark is an automated harness in its own source set (never shipped), comparing against both AE2 and Refined Storage; Rackmount runs the work as an autocrafting job. Measured with equal idle gaps between ticks and a long first warm-up per setup, median of rounds. Not run in CI. |
+| 2026-12-20 | Phase 12: ticks and commands no longer wake network threads; busy threads poll every `networkPollMillis` and sleep after `networkSleepAfterMillis` idle (queries still wake at once). Replaces "one wake per tick". |
+| 2026-12-20 | Phase 12: per-tick crafting and machine work skip unchanged state (job versions, idle and power versions, cached Compute Rack values and block entities); Machine Rack status is computed on request instead of pushed. |
+| 2026-12-20 | Phase 12: crafting recipes for every block and item except the Load Bank Rack and Encoded Pattern, from vanilla materials by tier (§13), generated by `tools/gen_assets.py`; Mekanism-only recipes use `neoforge:mod_loaded`. Supersedes "no crafting recipes yet". Default numbers reviewed and kept. |
 | 2026-12-20 | Phase 8: BUILD is judged per connected component on every rebuild (core `NetworkIndex.Access`): unauthorized blocks are walls, and a second Security Rack is excluded the same way, so a network never has two rulers and no block is in two networks. |
 
 ---
