@@ -72,6 +72,8 @@ final class MachineWork {
         MachineHandler.Operation[] laneOps;
         MachineHandler.Operation[] laneBase;
         MachineStatus reason = MachineStatus.IDLE;
+        /** The status the rack's faces last showed (Phase 23): sent to clients only when it changes. */
+        MachineStatus shownVisual;
         boolean registered;
         long sentIdle = -1;
         boolean sentAutoSleep;
@@ -176,6 +178,13 @@ final class MachineWork {
                 }
                 if (again) {
                     dirty.add(pos); // ask the network for the chemical or fluid again
+                }
+                // The faces follow the status (Phase 23): a block update only when it changes.
+                NetworkManager.MachineShown sh = shown(pos);
+                MachineStatus status = sh == null ? null : sh.status();
+                if (status != e.shownVisual) {
+                    e.shownVisual = status;
+                    rack(level, pos).ifPresent(MachineRackBlockEntity::refreshVisual);
                 }
             });
         }

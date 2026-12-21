@@ -8,7 +8,9 @@ import dev.rackmount.core.network.NodeColor;
 import net.minecraft.world.item.BlockItem;
 import net.minecraft.world.item.DyeColor;
 import net.minecraft.world.level.block.Block;
+import dev.rackmount.content.RackmountBlockEntities;
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.RegisterColorHandlersEvent;
 import net.neoforged.neoforge.client.event.RegisterMenuScreensEvent;
 
@@ -25,6 +27,7 @@ public final class RackmountClient {
         modBus.addListener(RackmountClient::onBlockColors);
         modBus.addListener(RackmountClient::onItemColors);
         modBus.addListener(RackmountClient::onMenuScreens);
+        modBus.addListener(RackmountClient::onRenderers);
         WirelessKey.register(modBus);
     }
 
@@ -38,6 +41,14 @@ public final class RackmountClient {
         event.register(RackmountMenus.PATTERN_TERMINAL.get(), TerminalScreen::new);
         event.register(RackmountMenus.PATTERN_RACK.get(), ModuleRackScreen::new);
         event.register(RackmountMenus.COMPUTE_RACK.get(), ModuleRackScreen::new);
+    }
+
+    /** The racks' faces show what is installed (Phase 23). */
+    private static void onRenderers(EntityRenderersEvent.RegisterRenderers event) {
+        event.registerBlockEntityRenderer(RackmountBlockEntities.STORAGE_RACK.get(), c -> new RackFaceRenderer<>());
+        event.registerBlockEntityRenderer(RackmountBlockEntities.MACHINE_RACK.get(), c -> new RackFaceRenderer<>());
+        event.registerBlockEntityRenderer(RackmountBlockEntities.COMPUTE_RACK.get(), c -> new RackFaceRenderer<>());
+        event.registerBlockEntityRenderer(RackmountBlockEntities.PATTERN_RACK.get(), c -> new RackFaceRenderer<>());
     }
 
     static int tint(NodeColor color) {

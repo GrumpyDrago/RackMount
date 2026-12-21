@@ -93,6 +93,17 @@ public final class StorageRackBlockEntity extends RackBlockEntity {
     /** Set by the network manager (display only). */
     public void setSlotStates(ServerSlotState[] newStates) {
         System.arraycopy(newStates, 0, states, 0, SLOTS);
+        syncVisual();
+    }
+
+    /** One byte per bay: its {@link ServerSlotState} (Phase 23). */
+    @Override
+    protected byte[] visualState() {
+        byte[] out = new byte[SLOTS];
+        for (int i = 0; i < SLOTS; i++) {
+            out[i] = (byte) slotState(i).ordinal();
+        }
+        return out;
     }
 
     /** Takes every server out (rack broken). The network unmounts them on its rebuild. */
@@ -110,6 +121,7 @@ public final class StorageRackBlockEntity extends RackBlockEntity {
 
     private void serversChanged() {
         setChanged();
+        syncVisual();
         if (level instanceof ServerLevel serverLevel) {
             NetworkManager manager = NetworkManager.get(serverLevel);
             manager.markStorageDirty(worldPosition);

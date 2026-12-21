@@ -26,6 +26,10 @@ The rack has the slots of the machine it simulates (see [Slots and upgrades](slo
 Fill the inputs, take the outputs; the screen shows progress and status (Running, Idle, Output full,
 Needs chemical, Needs tools...). For a stonecutter, pick the output you want.
 
+The rack's sides show its machine and a status light: flickering green while running (cyan while
+crafting for a job), dim green when idle, pulsing blue asleep, amber while waiting for something,
+red when it cannot run.
+
 Chemicals and fluids a recipe needs come from the network's storage into the rack's own tanks;
 fluid results go back to storage.
 

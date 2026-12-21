@@ -28,6 +28,10 @@ item_ids:
 A <ItemLink id="rackmount:storage_rack" /> holds eight Storage Servers. Its screen shows each slot's
 state and sets the rack's **priority**: higher-priority racks fill first.
 
+Each server shows in a bay on the rack's sides, with a light: green when mounted, blinking amber
+while it waits to mount, blinking red when its ID is already in use elsewhere, and off while the
+rack has no power.
+
 | Server | T1 | T2 | T3 | T4 |
 |---|---|---|---|---|
 | Item | 16,000 items | 64,000 | 256,000 | 1,000,000 |

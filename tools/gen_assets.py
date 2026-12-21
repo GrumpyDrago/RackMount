@@ -68,6 +68,11 @@ def write_png(path: Path, pixels) -> None:
     path.write_bytes(png)
 
 
+# Bays on rack faces (x, y, width, height in texture pixels); RackFaceRenderer uses the same (Phase 23).
+BAYS_2X4 = [(2 + col * 3, 3 + row * 5, 2, 4) for row in range(2) for col in range(4)]
+BAYS_3X3 = [(2 + col * 4, 3 + row * 3, 3, 2) for row in range(3) for col in range(3)]
+
+
 def casing():
     """Dark metal casing with a bevelled border."""
     px = [[(62, 66, 74)] * 16 for _ in range(16)]
@@ -130,18 +135,15 @@ def ups_front():
 
 
 def storage_rack_front(light):
+    """Eight empty server bays (2 rows of 4); the renderer draws the servers and LEDs (Phase 23)."""
     px = casing()
-    for row in range(2):
-        for col in range(4):
-            x0, y0 = 2 + col * 3, 3 + row * 5
-            for y in range(y0, y0 + 4):
-                for x in range(x0, x0 + 2):
-                    px[y][x] = (18, 20, 24)
-            px[y0 + 3][x0] = (70, 130, 220)
+    for x0, y0, w, h in BAYS_2X4:
+        for y in range(y0, y0 + h):
+            for x in range(x0, x0 + w):
+                px[y][x] = (18, 20, 24)
     for x in range(11, 14):
         px[13][x] = light
     return px
-
 
 def terminal_front(light):
     px = casing()
@@ -159,28 +161,26 @@ def terminal_front(light):
 
 
 def pattern_rack_front(light):
+    """Nine empty pattern slots (3 by 3); the renderer draws the patterns (Phase 23)."""
     px = casing()
-    for i in range(3):
-        for y in range(3 + i * 3, 5 + i * 3):
-            for x in range(3, 13):
-                px[y][x] = (40, 70, 140) if (x + i) % 3 else (120, 170, 240)
+    for x0, y0, w, h in BAYS_3X3:
+        for y in range(y0, y0 + h):
+            for x in range(x0, x0 + w):
+                px[y][x] = (18, 20, 24)
     for x in range(11, 14):
         px[13][x] = light
     return px
-
 
 def compute_rack_front(light):
+    """Eight empty module bays: memory on top, co-processors below (Phase 23)."""
     px = casing()
-    for y in range(3, 11):
-        for x in range(3, 13):
-            px[y][x] = (24, 40, 28)
-    for y in (4, 6, 8):
-        for x in range(4, 12):
-            px[y][x] = (70, 200, 90) if (x * 7 + y) % 4 else (200, 240, 120)
+    for x0, y0, w, h in BAYS_2X4:
+        for y in range(y0, y0 + h):
+            for x in range(x0, x0 + w):
+                px[y][x] = (18, 20, 24) if y0 == 3 else (20, 26, 22)
     for x in range(11, 14):
         px[13][x] = light
     return px
-
 
 def pattern_terminal_front(light):
     px = terminal_front(light)
@@ -226,17 +226,16 @@ def module_item(memory, tier_color):
 
 
 def machine_rack_front(light):
+    """One empty server bay; the renderer draws the machine and its status LEDs (Phase 23)."""
     px = casing()
     for y in range(3, 11):
         for x in range(3, 13):
             px[y][x] = (30, 30, 34)
-    for y in range(5, 9):
-        for x in range(5, 11):
-            px[y][x] = (200, 110, 40)
+    for x in range(3, 9):
+        px[13][x] = (30, 30, 34)
     for x in range(11, 14):
         px[13][x] = light
     return px
-
 
 def interface_adapter_side():
     """Edges and back of the adapter plate: plain casing with a teal stripe."""
@@ -445,6 +444,9 @@ def main() -> int:
     write_png(tex / "interface_adapter_front.png", interface_adapter_front())
     write_png(tex / "interface_adapter_side.png", interface_adapter_side())
     write_png(tex / "ups_rack_front.png", ups_front())
+    write_png(tex / "rack_led.png", [[(255, 255, 255)] * 16 for _ in range(16)])  # tinted by the face renderer
+    write_json(RES / "assets" / "minecraft" / "atlases" / "blocks.json",
+               {"sources": [{"type": "single", "resource": f"{NS}:block/rack_led"}]})
     item_tex = ASSETS / "textures" / "item"
     for tier, color in BATTERY_COLORS.items():
         write_png(item_tex / f"battery_module_t{tier}.png", battery_item(color))

@@ -77,7 +77,18 @@ public final class PatternRackBlockEntity extends RackBlockEntity {
         return slots.removeAll();
     }
 
+    /** One byte per bay: 0 empty, 1 a pattern (Phase 23). */
+    @Override
+    protected byte[] visualState() {
+        byte[] out = new byte[SLOTS];
+        for (int i = 0; i < SLOTS; i++) {
+            out[i] = (byte) (slots.getItem(i).isEmpty() ? 0 : 1);
+        }
+        return out;
+    }
+
     private void changed() {
+        syncVisual();
         if (level instanceof ServerLevel serverLevel) {
             NetworkManager.get(serverLevel).markCraftingDirty(worldPosition);
         }

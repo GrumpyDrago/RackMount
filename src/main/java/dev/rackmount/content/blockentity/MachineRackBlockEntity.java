@@ -384,6 +384,24 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
     public void show(MachineStatus status, int progress) {
         this.status = status;
         this.progress = progress;
+        syncVisual();
+    }
+
+    /** Server, main thread: sends the faces' state if the status or the server changed (Phase 23). */
+    public void refreshVisual() {
+        syncVisual();
+    }
+
+    /** One byte: the {@link MachineStatus} shown (Phase 23). */
+    @Override
+    protected byte[] visualState() {
+        return new byte[] {(byte) (server().isEmpty() ? MachineStatus.NO_SERVER : status()).ordinal()};
+    }
+
+    /** The simulated machine, drawn in the bay. */
+    @Override
+    protected String visualIcon() {
+        return type().map(t -> t.machineItem().toString()).orElse("");
     }
 
     /** Set by the network manager: the group this rack is in (-1: none) and its share of the group overhead. */
@@ -431,6 +449,7 @@ public final class MachineRackBlockEntity extends RackBlockEntity {
         setChanged();
         if (slot == SERVER) {
             settleLayout();
+            syncVisual();
         }
         notifyManager(slot == SERVER);
     }

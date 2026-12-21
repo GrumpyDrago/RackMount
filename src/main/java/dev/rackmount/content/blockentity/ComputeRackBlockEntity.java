@@ -86,6 +86,7 @@ public final class ComputeRackBlockEntity extends RackBlockEntity {
     public void setRunningJobs(int jobs) {
         if (jobs != runningJobs) {
             runningJobs = jobs;
+            syncVisual(); // modules blink while a job runs here
             if (level instanceof ServerLevel serverLevel) {
                 NetworkManager.get(serverLevel).markPowerDirty(worldPosition);
             }
@@ -96,7 +97,18 @@ public final class ComputeRackBlockEntity extends RackBlockEntity {
         return slots.removeAll();
     }
 
+    /** One byte per bay: 0 empty, 1 a module, 2 a module while a job runs here (Phase 23). */
+    @Override
+    protected byte[] visualState() {
+        byte[] out = new byte[SLOTS];
+        for (int i = 0; i < SLOTS; i++) {
+            out[i] = (byte) (slots.getItem(i).isEmpty() ? 0 : runningJobs > 0 ? 2 : 1);
+        }
+        return out;
+    }
+
     private void changed() {
+        syncVisual();
         if (level instanceof ServerLevel serverLevel) {
             NetworkManager.get(serverLevel).markCraftingDirty(worldPosition);
         }
